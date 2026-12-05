@@ -14,7 +14,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Configure Apache on Render's expected port and enable security headers.
-RUN a2enmod headers expires \
+RUN a2enmod headers expires rewrite \
     && sed -i 's/Listen 80/Listen 10000/' /etc/apache2/ports.conf \
     && sed -i 's/<VirtualHost \*:80>/<VirtualHost *:10000>/' /etc/apache2/sites-available/000-default.conf \
     && printf '%s\n' \
@@ -24,13 +24,14 @@ RUN a2enmod headers expires \
         'Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"' \
         > /etc/apache2/conf-available/pmsched-security.conf \
     && a2enconf pmsched-security \
-    && printf '\nDirectoryIndex index.php\n' >> /etc/apache2/apache2.conf
+    && printf '\nDirectoryIndex index.php\n<Directory /var/www/html>\nAllowOverride All\nRequire all granted\n</Directory>\n' >> /etc/apache2/apache2.conf
 
 # Allow PM procedure PDF uploads (app limit is 10 MB).
 RUN printf '%s\n' 'upload_max_filesize=12M' 'post_max_size=14M' > /usr/local/etc/php/conf.d/pm-uploads.ini
 
 WORKDIR /var/www/html
 COPY PMsched.php /var/www/html/index.php
+COPY .htaccess /var/www/html/.htaccess
 RUN mkdir -p /var/data
 COPY database.php /var/www/html/database.php
 COPY database-bootstrap.php /var/www/html/database-bootstrap.php

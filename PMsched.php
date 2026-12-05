@@ -978,6 +978,182 @@ function importPmCalendar(array &$data): void {
     saveData($data);
 }
 
+function pmApiMachinePayload(array $data, int $year, string $today): array {
+    $machines = [];
+    $auxByMachineId = [];
+    foreach (($data['aux_information'] ?? []) as $auxRow) {
+        $values = normalizeAuxInformationRow(is_array($auxRow['values'] ?? null) ? $auxRow['values'] : []);
+        $machineId = trim((string)$values[0]);
+        if ($machineId !== '') $auxByMachineId[normalizedMachineId($machineId)] = $values;
+    }
+
+    $completed = [];
+    foreach (($data['logs'] ?? []) as $log) {
+        $key = (int)($log['year'] ?? APP_YEAR).'|'.(int)($log['equipment_id'] ?? 0).'|'.(int)($log['week'] ?? 0);
+        $completed[$key] = $log;
+    }
+
+    $machinesById = [];
+    foreach (($data['equipment'] ?? []) as $baseEquipment) {
+        $equipment = calendarEquipment($baseEquipment, $year);
+        $machineId = trim((string)($equipment['code'] ?? ''));
+        $aux = $auxByMachineId[normalizedMachineId($machineId)] ?? array_fill(0, 9, '');
+        $tasks = [];
+        $weeks = calendarWeekCount($year);
+        for ($week = 1; $week <= $weeks; $week++) {
+            [$frequency, $dueDate] = pmScheduleOccurrence($equipment, $year, $week);
+            if ($frequency === '' || $dueDate === '') continue;
+            $key = $year.'-'.(int)$equipment['id'].'-'.$week;
+            $logKey = $year.'|'.(int)$equipment['id'].'|'.$week;
+            $review = $data['qa_reviews'][$key] ?? null;
+            $log = $completed[$logKey] ?? null;
+            $callbackKey = $log !== null ? callbackReviewKey($log) : '';
+            $callbackReview = $callbackKey !== '' ? ($data['qa_reviews'][$callbackKey] ?? null) : null;
+            if (($callbackReview['type'] ?? '') === 'callback'
+                && in_array(($callbackReview['status'] ?? ''), ['pending', 'returned'], true)) {
+                // Keep callback work visible even though the original PM log is completed.
+                $status = 'CALLBACK';
+            } elseif ($log !== null) {
+                $status = 'COMPLETED';
+            } elseif (($review['status'] ?? '') === 'pending') {
+                $status = 'QA_APPROVAL';
+            } elseif (($review['status'] ?? '') === 'returned') {
+                $status = 'QA_RETURNED';
+            } elseif ($dueDate < $today) {
+                $status = 'OVERDUE';
+            } elseif ($dueDate === $today) {
+                $status = 'DUE_TODAY';
+            } else {
+                $status = 'UPCOMING';
+            }
+            $tasks[] = [
+                'year' => $year,
+                'work_week' => $week,
+                'frequency' => $frequency,
+                'due_date' => $dueDate,
+                'status' => $status,
+                'completed_on' => $log['completed_on'] ?? ($review['log']['completed_on'] ?? null),
+                'completed_by' => $log['technician'] ?? ($review['log']['technician'] ?? null),
+                'qa_submitted_at' => $review['log']['created_at'] ?? null,
+                'qa_reviewed_at' => $log['qa_approval']['reviewed_at'] ?? ($review['review']['reviewed_at'] ?? null),
+                'qa_reviewer' => $log['qa_approval']['reviewer'] ?? ($review['review']['reviewer'] ?? null),
+                'qa_comment' => $log['qa_approval']['comment'] ?? ($review['review']['comment'] ?? null),
+                'callback_status' => $callbackReview['status'] ?? null,
+                'callback_submitted_at' => $callbackReview['log']['created_at'] ?? null,
+                'callback_submitted_by' => $callbackReview['log']['technician'] ?? null,
+                'callback_remarks' => $callbackReview['log']['remarks'] ?? null,
+            ];
+        }
+
+        $priority = ['CALLBACK'=>1, 'QA_APPROVAL'=>2, 'QA_RETURNED'=>3, 'OVERDUE'=>4, 'DUE_TODAY'=>5, 'UPCOMING'=>6, 'COMPLETED'=>7];
+        $outstanding = array_values(array_filter($tasks, fn($task) => $task['status'] !== 'COMPLETED'));
+        usort($outstanding, function($a, $b) use ($priority) {
+            $rank = ($priority[$a['status']] ?? 99) <=> ($priority[$b['status']] ?? 99);
+            return $rank !== 0 ? $rank : strcmp($a['due_date'], $b['due_date']);
+        });
+        $currentStatus = $outstanding[0]['status'] ?? (count($tasks) ? 'COMPLETED' : 'NO_SCHEDULE');
+        $counts = array_fill_keys(['CALLBACK','QA_APPROVAL','QA_RETURNED','OVERDUE','DUE_TODAY','UPCOMING','COMPLETED'], 0);
+        foreach ($tasks as $task) $counts[$task['status']]++;
+        $machines[] = [
+            'machine_id' => $machineId,
+            'equipment_id' => (int)($equipment['id'] ?? 0),
+            'machine_name' => (string)($aux[1] !== '' ? $aux[1] : ($equipment['name'] ?? '')),
+            'equipment_name' => (string)($equipment['name'] ?? ''),
+            'associated_process' => (string)$aux[2],
+            'serial_number' => (string)$aux[3],
+            'category' => (string)$aux[4],
+            'station' => (string)$aux[5],
+            'location' => (string)$aux[6],
+            'model_number' => (string)$aux[7],
+            'manufacturing_date' => (string)$aux[8],
+            'status' => $currentStatus,
+            'next_due_date' => $outstanding[0]['due_date'] ?? null,
+            'status_counts' => $counts,
+            'pm_tasks' => $tasks,
+        ];
+        if ($machineId !== '') $machinesById[normalizedMachineId($machineId)] = true;
+    }
+
+    // Include auxiliary-only machines too, even when they have no PM schedule record.
+    foreach (($data['aux_information'] ?? []) as $auxRow) {
+        $values = normalizeAuxInformationRow(is_array($auxRow['values'] ?? null) ? $auxRow['values'] : []);
+        $machineId = trim((string)$values[0]);
+        if ($machineId === '' || isset($machinesById[normalizedMachineId($machineId)])) continue;
+        $machines[] = [
+            'machine_id'=>$machineId, 'equipment_id'=>null,
+            'machine_name'=>(string)$values[1], 'equipment_name'=>'',
+            'associated_process'=>(string)$values[2], 'serial_number'=>(string)$values[3],
+            'category'=>(string)$values[4], 'station'=>(string)$values[5],
+            'location'=>(string)$values[6], 'model_number'=>(string)$values[7],
+            'manufacturing_date'=>(string)$values[8], 'status'=>'NO_SCHEDULE',
+            'next_due_date'=>null,
+            'status_counts'=>['CALLBACK'=>0,'QA_APPROVAL'=>0,'QA_RETURNED'=>0,'OVERDUE'=>0,'DUE_TODAY'=>0,'UPCOMING'=>0,'COMPLETED'=>0],
+            'pm_tasks'=>[],
+        ];
+    }
+    return $machines;
+}
+
+function serveMachineApi(array $data): void {
+    $configuredToken = trim((string)getenv('PM_API_TOKEN'));
+    if ($configuredToken === '') {
+        http_response_code(503);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['ok'=>false, 'error'=>'Machine API is not configured. Set PM_API_TOKEN in the server environment.']);
+        exit;
+    }
+    $authorization = (string)($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+    $providedToken = '';
+    if (preg_match('/^Bearer\s+(.+)$/i', trim($authorization), $matches)) $providedToken = trim($matches[1]);
+    if ($providedToken === '') $providedToken = trim((string)($_SERVER['HTTP_X_API_KEY'] ?? ''));
+    if ($providedToken === '' || !hash_equals($configuredToken, $providedToken)) {
+        http_response_code(401);
+        header('WWW-Authenticate: Bearer');
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['ok'=>false, 'error'=>'A valid API token is required.']);
+        exit;
+    }
+
+    $path = (string)(parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH) ?? '');
+    $apiMode = (string)($_GET['api'] ?? '');
+    $machineId = trim((string)($_GET['machine_id'] ?? ''));
+    if ($apiMode === '' && preg_match('~/api/machines/?$~', $path)) $apiMode = 'machines';
+    if ($apiMode === '' && preg_match('~/api/machines/([^/]+)/?$~', $path, $matches)) {
+        $apiMode = 'machine'; $machineId = rawurldecode($matches[1]);
+    }
+    $year = (int)($_GET['year'] ?? (int)date('o'));
+    if (!in_array($year, PM_CALENDAR_YEARS, true)) $year = (int)date('o');
+    if (!in_array($year, PM_CALENDAR_YEARS, true)) $year = APP_YEAR;
+    if (!in_array($apiMode, ['machines','machine'], true)) {
+        http_response_code(404);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['ok'=>false, 'error'=>'API endpoint not found.']);
+        exit;
+    }
+
+    $machines = pmApiMachinePayload($data, $year, date('Y-m-d'));
+    if ($apiMode === 'machine') {
+        if ($machineId === '') {
+            http_response_code(400);
+            $result = ['ok'=>false, 'error'=>'machine_id is required.'];
+        } else {
+            $found = null;
+            foreach ($machines as $machine) if (normalizedMachineId((string)$machine['machine_id']) === normalizedMachineId($machineId)) { $found = $machine; break; }
+            if ($found === null) { http_response_code(404); $result = ['ok'=>false, 'error'=>'Machine not found.']; }
+            else $result = ['ok'=>true, 'year'=>$year, 'machine'=>$found];
+        }
+    } else {
+        $result = ['ok'=>true, 'year'=>$year, 'count'=>count($machines), 'machines'=>$machines];
+    }
+    if (isset($GLOBALS['dataLock']) && is_resource($GLOBALS['dataLock'])) { flock($GLOBALS['dataLock'], LOCK_UN); fclose($GLOBALS['dataLock']); }
+    session_write_close();
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, private');
+    header('X-Content-Type-Options: nosniff');
+    echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+
 function pmScheduleOccurrence(array $eq, int $year, int $week): array {
     $frequency=(string)($eq['schedule'][$week-1]??'');
     $dueDate=(string)($eq['due_dates'][$week-1]??'');
@@ -1499,6 +1675,11 @@ $currentUser=isset($_SESSION['user_id']) ? findUser($data,(int)$_SESSION['user_i
 if ($currentUser && ($currentUser['status']??'')!=='approved') { unset($_SESSION['user_id']); $currentUser=null; }
 
 importPmCalendar($data);
+
+// Machine REST API: read-only, token-protected JSON endpoints.
+if (isset($_GET['api']) || preg_match('~/api/machines(?:/|$)~', (string)(parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH) ?? ''))) {
+    serveMachineApi($data);
+}
 $currentIsoYear = (int)date('o');
 $defaultCalendarYear = $currentIsoYear >= 2027 ? 2027 : 2026;
 $requestedCalendarYear = (int)($_GET['year'] ?? $defaultCalendarYear);
@@ -2124,6 +2305,35 @@ $kpiTrendMax=max(1,max($kpiOverdueSeries),max($kpiCallbackSeries));
 $kpiChartX=function(int $index,int $count):float { return $count<=1?505:55+($index*(900/($count-1))); };
 $kpiChartPoints=function(array $values,int $maximum) use ($kpiChartX):string { $points=[]; $count=count($values); foreach (array_values($values) as $index=>$value) { $x=$kpiChartX($index,$count); $y=235-(($value/$maximum)*185); $points[]=round($x,1).','.round($y,1); } return implode(' ',$points); };
 $dueItems=[];
+$dashboardCallbackItems=[];
+// Callback submissions belong to an already completed PM log, so list them separately
+// from the weekly due schedule instead of hiding them behind the completed-log check.
+foreach (($data['qa_reviews'] ?? []) as $callbackKey => $callbackReview) {
+    if (($callbackReview['type'] ?? '') !== 'callback'
+        || !in_array(($callbackReview['status'] ?? ''), ['pending', 'returned'], true)) continue;
+    $callbackLog = $callbackReview['log'] ?? [];
+    $callbackEquipmentId = (int)($callbackLog['equipment_id'] ?? 0);
+    $callbackEquipment = null;
+    foreach ($calendarMachines as $candidateEquipment) {
+        if ((int)$candidateEquipment['id'] === $callbackEquipmentId) { $callbackEquipment = $candidateEquipment; break; }
+    }
+    if (!$callbackEquipment) continue;
+    $dashboardCallbackItems[] = [
+        'key' => (string)$callbackKey,
+        'name' => (string)($callbackEquipment['name'] ?? $callbackLog['equipment_code'] ?? 'Machine'),
+        'code' => (string)($callbackLog['equipment_code'] ?? $callbackEquipment['code'] ?? ''),
+        'year' => (int)($callbackLog['year'] ?? $calendarYear),
+        'week' => (int)($callbackLog['week'] ?? 0),
+        'frequency' => (string)($callbackLog['frequency'] ?? ''),
+        'status' => 'CALLBACK',
+        'qa_status' => (string)$callbackReview['status'],
+        'submitted_by' => (string)($callbackLog['technician'] ?? ''),
+        'submitted_at' => (string)($callbackLog['created_at'] ?? ''),
+        'remarks' => (string)($callbackLog['remarks'] ?? ''),
+        'qa_comment' => (string)($callbackReview['review']['comment'] ?? ''),
+    ];
+}
+usort($dashboardCallbackItems, fn($a,$b)=>strcmp($b['submitted_at'],$a['submitted_at']));
 $scheduledThisWeek=0; $completedThisWeek=0;
 foreach ($calendarMachines as $eq) {
     [$frequency, $dueDate] = pmScheduleOccurrence($eq, $calendarYear, $selectedWeek);
@@ -2349,6 +2559,14 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="card"><span>Overdue</span><b style="color:var(--red)"><?=$selectedOverdue?></b></div>
 </section>
 <?php endif;?>
+<?php if($view==='dashboard' && $dashboardCallbackItems): ?>
+<section class="panel">
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">Machines with Callback</h2><span>Callback items remain visible on the dashboard until QA resolves them.</span></div><span class="badge status-warning"><?=count($dashboardCallbackItems)?> CALLBACK</span></div>
+ <div class="table-wrap"><table class="due-table"><thead><tr><th>Machine</th><th>Equipment ID</th><th>PM Week</th><th>Submitted By</th><th>Callback Remarks</th><th>Status</th></tr></thead><tbody>
+ <?php foreach($dashboardCallbackItems as $callbackItem): ?><tr><td><b><?=e($callbackItem['name'])?></b></td><td><?=e($callbackItem['code'])?></td><td><?=e((string)$callbackItem['year'])?> WW<?=str_pad((string)$callbackItem['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e($callbackItem['submitted_by'])?></td><td><?=e($callbackItem['remarks'])?><?php if($callbackItem['qa_comment']!==''): ?><br><small>QA: <?=e($callbackItem['qa_comment'])?></small><?php endif; ?></td><td><span class="badge status-warning">CALLBACK</span><br><small><?=($callbackItem['qa_status']==='pending')?'Pending QA approval':'Returned for correction'?></small></td></tr><?php endforeach; ?>
+ </tbody></table></div>
+</section>
+<?php endif; ?>
 <?php if($view==='dashboard'):?>
 <section class="panel">
  <div class="toolbar"><div><h2 style="margin:0 0 4px">PM Due List — WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></h2><span><?=e($selectedWeekStart->format('M d'))?>–<?=e($selectedWeekEnd->format('M d, Y'))?></span></div><form method="get" style="margin-left:auto"><input type="hidden" name="view" value="dashboard"><input type="hidden" name="year" value="<?=$calendarYear?>"><select name="ww" onchange="this.form.submit()" aria-label="Select Work Week"><?php for($ww=1;$ww<=$weekCount;$ww++):$wwStart=(new DateTimeImmutable())->setISODate($calendarYear,$ww);?><option value="<?=$ww?>" <?=$ww===$selectedWeek?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?> · <?=e($wwStart->format('M d'))?>–<?=e($wwStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select></form><input id="dueSearch" class="search" placeholder="Search equipment name..."><select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select><button type="button" id="soundAlarmButton" class="btn secondary" onclick="toggleOverdueAlarm()">Due Alarm ON</button></div>

@@ -27,6 +27,59 @@ The bundled JSON contains employee/user records, password hashes, logs, and audi
 8. In Render, open the web service **Logs**. Look for `Initial JSON-to-PostgreSQL import completed` and the verified record counts. If the logs say PostgreSQL application data already exists and import was skipped, that is intentional protection against overwriting the database.
 9. Open the website and test login using your existing credentials. Check equipment, PM logs, users, audit history, auxiliary information, checklist templates, and email settings.
 
+
+## Machine REST API (read-only)
+
+This version includes a token-protected JSON API for machine information and PM status. It reads the same live application data used by the website (equipment, auxiliary machine details, PM schedule, completion logs, and QA review records). It does not expose user accounts or allow external systems to modify PM records.
+
+### Configure the API token
+
+Set `PM_API_TOKEN` as a secret environment variable on the existing Render web service (Dashboard → your service → Environment). Generate a strong token locally, for example with `openssl rand -hex 32`, and store it only in the server environment and the client application that consumes the API. Do not commit the token to GitHub or place it in a browser-based frontend. The `render.yaml` entry is marked `sync: false` so the token is not stored in this repository.
+
+For local XAMPP development, set `PM_API_TOKEN` in the PHP/Apache environment before restarting Apache. Requests without a valid token receive HTTP 401; if the token is not configured, the API responds with HTTP 503.
+
+### Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/machines` | List all machines and their PM status for the selected year |
+| `GET` | `/api/machines/{machine_id}` | Get one machine by Machine ID (for example `WMN-001`) |
+
+Add `?year=2026` or `?year=2027` to select a supported PM calendar year. The default is the current supported ISO year.
+
+### Authentication
+
+Send the token in the HTTP Authorization header:
+
+```http
+Authorization: Bearer YOUR_PM_API_TOKEN
+```
+
+`X-API-Key: YOUR_PM_API_TOKEN` is also accepted. Do not send the token as a URL query parameter.
+
+### Example requests
+
+```bash
+curl -H "Authorization: Bearer YOUR_PM_API_TOKEN" \
+  "https://YOUR-WEBSITE.example.com/api/machines?year=2026"
+
+curl -H "Authorization: Bearer YOUR_PM_API_TOKEN" \
+  "https://YOUR-WEBSITE.example.com/api/machines/WMN-001?year=2026"
+```
+
+### Response fields
+
+Each machine contains `machine_id`, `machine_name`, `serial_number`, `category`, `station`, `location`, `model_number`, `status`, `next_due_date`, `status_counts`, and `pm_tasks`. Each scheduled PM task includes its year, ISO work week, frequency, due date, status, completion details, and available QA review details.
+
+Possible task/machine statuses are `CALLBACK`, `QA_APPROVAL`, `QA_RETURNED`, `OVERDUE`, `DUE_TODAY`, `UPCOMING`, `COMPLETED`, and `NO_SCHEDULE`. A machine is `CALLBACK` while a callback submission is pending QA review or has been returned for correction. Callback items are also listed in a dedicated Dashboard section until QA resolves them. A PM is only `COMPLETED` when it exists in the approved/completed PM log; a normal submission still waiting for QA is `QA_APPROVAL`.
+
+### Important deployment notes
+
+- Deploy this update to the existing private repository and existing Render service. Keep the same PostgreSQL database and persistent disk.
+- Set `PM_API_TOKEN` in Render before testing the API.
+- Use HTTPS and keep the token on a trusted server-to-server client. Never expose it in public JavaScript, a mobile app bundle, or a public repository.
+- The API is read-only. It does not provide create, update, delete, or QA approval operations.
+
 ## Data protection and JSON backup
 
 - The bundled `pm_schedule_data.json` is not modified by normal application saves. On first local startup, its contents are copied into `pm_data/pm_schedule_data.json`; later changes are saved only to that live file.
