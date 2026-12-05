@@ -2140,24 +2140,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $id=(int)($_POST['id']??0); $week=(int)($_POST['week']??0); $frequency=(string)($_POST['frequency']??''); $equipmentRecord=null;
         foreach ($data['equipment'] as $eq) if ((int)$eq['id']===$id) { $equipmentRecord=calendarEquipment($eq, $calendarYear); break; }
         $checklist=[]; $validationError='';
+        // Priority-table completions carry the exact QA review key for both
+        // callback submissions and ordinary PMs returned for correction.
         $callbackKey = trim((string)($_POST['callback_key'] ?? ''));
-        $isCallbackCompletion = $callbackKey !== '';
-        $review = $isCallbackCompletion ? ($data['qa_reviews'][$callbackKey] ?? null) : null;
-        $year = $isCallbackCompletion ? (int)($review['log']['year'] ?? $calendarYear) : $calendarYear;
+        $priorityReview = $callbackKey !== '' ? ($data['qa_reviews'][$callbackKey] ?? null) : null;
+        $isCallbackCompletion = $callbackKey !== '' && (($priorityReview['type'] ?? '') === 'callback');
+        $isReturnedPmCompletion = $callbackKey !== '' && is_array($priorityReview)
+            && (($priorityReview['type'] ?? '') !== 'callback')
+            && (($priorityReview['status'] ?? '') === 'returned');
+        $isPriorityCompletion = $isCallbackCompletion || $isReturnedPmCompletion;
+        $review = $isPriorityCompletion ? $priorityReview : null;
+        $year = $isPriorityCompletion ? (int)($review['log']['year'] ?? $calendarYear) : $calendarYear;
         $key = $year.'-'.$id.'-'.$week;
-        if (!$isCallbackCompletion) $review = $data['qa_reviews'][$key] ?? null;
+        if (!$isPriorityCompletion) $review = $data['qa_reviews'][$key] ?? null;
         [$expectedFrequency, $dueDate] = $equipmentRecord && $week >= 1 && $week <= $weekCount
             ? pmScheduleOccurrence($equipmentRecord, $year, $week) : ['', ''];
         $performedOn = (string)($_POST['completed_on'] ?? date('Y-m-d'));
         $parsedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $performedOn);
         if (!$equipmentRecord || !in_array($frequency, ['W', 'M', 'Q', 'H', 'A'], true) || $week < 1 || $week > $weekCount) {
             $validationError = 'The PM request does not match a valid equipment schedule.';
-        } elseif ($isCallbackCompletion && (($review['type'] ?? '') !== 'callback'
-            || (int)($review['log']['equipment_id'] ?? 0) !== $id
+        } elseif ($isPriorityCompletion && (
+            (int)($review['log']['equipment_id'] ?? 0) !== $id
             || (int)($review['log']['week'] ?? 0) !== $week
             || (string)($review['log']['frequency'] ?? '') !== $frequency
-            || !(($review['status'] ?? '') === 'returned' || (($review['status'] ?? '') === 'pending' && empty($review['maintenance_completed']))))) {
-            $validationError = 'This callback is no longer available for completion. Refresh the dashboard.';
+            || (($review['status'] ?? '') !== 'returned'
+                && !($isCallbackCompletion && ($review['status'] ?? '') === 'pending' && empty($review['maintenance_completed'])))
+        )) {
+            $validationError = 'This returned task is no longer available for completion. Refresh the dashboard.';
         } elseif (!$isCallbackCompletion && ($dueDate === '' || $frequency !== $expectedFrequency)) {
             $validationError = 'The PM request does not match a scheduled occurrence with a due date.';
         } elseif (!$parsedDate || $parsedDate->format('Y-m-d') !== $performedOn || $performedOn > date('Y-m-d')) {
@@ -2196,6 +2205,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 unset($data['qa_reviews'][$callbackKey]['review']);
                 auditAction($data, $currentUser, 'COMPLETE_CALLBACK', $reference.' callback completion log sheet submitted for QA re-approval.');
                 setFlash('Callback completion log sheet submitted. Pending QA re-approval.');
+            } elseif ($isReturnedPmCompletion) {
+                // Resubmit the corrected PM against its existing QA review so it
+                // re-enters the same QA approval queue without creating a duplicate.
+                $data['qa_reviews'][$callbackKey]['log'] = $log;
+                $data['qa_reviews'][$callbackKey]['status'] = 'pending';
+                $data['qa_reviews'][$callbackKey]['maintenance_completed'] = true;
+                $data['qa_reviews'][$callbackKey]['submission_id'] = bin2hex(random_bytes(16));
+                unset($data['qa_reviews'][$callbackKey]['review']);
+                auditAction($data, $currentUser, 'RESUBMIT_RETURNED_PM', $reference.' correction completion log sheet submitted for QA re-approval.');
+                setFlash('Correction completion log sheet submitted. Pending QA re-approval.');
             } elseif ($review || qaRequiredForDueDate($qaRules, $dueDate, date('Y-m-d'))) {
                 $data['qa_reviews'][$key] = [
                     'submission_id' => bin2hex(random_bytes(16)),
@@ -2609,7 +2628,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <?php foreach ($dashboardCallbackItems as $callbackIndex => $callbackItem): ?>
  <tr class="pm-warning-row"><td><?=$callbackIndex+1?></td><td><b><?=e($callbackItem['name'])?></b></td><td><?=e($callbackItem['code'])?></td><td><?=e((string)$callbackItem['year'])?> · WW<?=str_pad((string)$callbackItem['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e($callbackItem['remarks'])?><?php if ($callbackItem['qa_comment'] !== ''): ?><br><small>QA: <?=e($callbackItem['qa_comment'])?></small><?php endif; ?></td><td><span class="badge status-warning"><?=!empty($callbackItem['is_returned_pm'])?'Return for Correction':'Callback'?></span><br><small><?=($callbackItem['qa_status']==='returned')?'Action Required':'Pending QA Re-Approval'?></small></td><td>
  <?php if ($callbackItem['qa_status']==='returned'): ?>
-  <?php if ($canSubmitPm): ?><button type="button" onclick='openCompletion(<?= (int)$callbackItem['equipment_id'] ?>,<?= (int)$callbackItem['week'] ?>,<?= json_encode($callbackItem['frequency'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['name'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['code'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= !empty($callbackItem['is_returned_pm']) ? "''" : json_encode($callbackItem['key'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>)'>Mark Complete</button><?php else: ?><button class="btn secondary" disabled>Maintenance completion required</button><?php endif; ?>
+  <?php if ($canSubmitPm): ?><button type="button" onclick='openCompletion(<?= (int)$callbackItem['equipment_id'] ?>,<?= (int)$callbackItem['week'] ?>,<?= json_encode($callbackItem['frequency'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['name'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['code'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['key'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>)'>Mark Complete</button><?php else: ?><button class="btn secondary" disabled>Maintenance completion required</button><?php endif; ?>
  <?php else: ?><button class="btn secondary" disabled>Pending QA Re-Approval</button><?php endif; ?>
  </td></tr>
  <?php endforeach; ?>
