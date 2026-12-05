@@ -2065,7 +2065,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             http_response_code(403);
             exit('Maintenance access is required to complete callback work.');
         }
-        if (!$review || ($review['type'] ?? '') !== 'callback' || ($review['status'] ?? '') !== 'returned') {
+        if (!$review || ($review['type'] ?? '') !== 'callback'
+            || !(($review['status'] ?? '') === 'returned'
+                || (($review['status'] ?? '') === 'pending' && empty($review['maintenance_completed'])))) {
             setFlash('This callback is no longer available to complete. Refresh the dashboard and check its latest status.');
         } else {
             // Maintenance has completed the callback work. Keep the callback open
@@ -2076,6 +2078,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $callbackSubmission['created_at'] = date('c');
             $data['qa_reviews'][$key]['log'] = $callbackSubmission;
             $data['qa_reviews'][$key]['status'] = 'pending';
+            $data['qa_reviews'][$key]['maintenance_completed'] = true;
             $data['qa_reviews'][$key]['submission_id'] = bin2hex(random_bytes(16));
             unset($data['qa_reviews'][$key]['review']);
             auditAction($data, $currentUser, 'COMPLETE_CALLBACK', (string)($callbackSubmission['equipment_code'] ?? 'Machine').', callback work completed and resubmitted for QA approval.');
@@ -2133,6 +2136,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 setFlash('QA approval recorded. PM marked complete for '.$log['equipment_code'].'.');
             } else {
                 $data['qa_reviews'][$key]['status'] = 'returned';
+                unset($data['qa_reviews'][$key]['maintenance_completed']);
                 $data['qa_reviews'][$key]['review'] = $signoff;
                 auditAction($data, $currentUser, $isCallback ? 'QA_RETURN_CALLBACK' : 'QA_RETURN_PM', $reference.' returned: '.$comment);
                 setFlash($isCallback ? 'Callback returned to maintenance for correction.' : 'PM returned to maintenance for correction.');
@@ -2354,7 +2358,7 @@ foreach (($data['qa_reviews'] ?? []) as $callbackKey => $callbackReview) {
         'week' => (int)($callbackLog['week'] ?? 0),
         'frequency' => (string)($callbackLog['frequency'] ?? ''),
         'status' => 'CALLBACK',
-        'qa_status' => (string)$callbackReview['status'],
+        'qa_status' => (($callbackReview['status'] ?? '') === 'pending' && empty($callbackReview['maintenance_completed'])) ? 'returned' : (string)$callbackReview['status'],
         'submitted_by' => (string)($callbackLog['technician'] ?? ''),
         'submitted_at' => (string)($callbackLog['created_at'] ?? ''),
         'remarks' => (string)($callbackLog['remarks'] ?? ''),
@@ -2569,10 +2573,24 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
 <?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?>
+<?php if ($view === 'dashboard' && $dashboardCallbackItems): ?>
+<section class="panel" style="border:2px solid var(--red);margin-bottom:18px">
+ <div class="toolbar"><div><h2 style="margin:0 0 4px;color:var(--red)">Priority Callback Tasks</h2><span>Callback items requiring follow-up must be completed before routine PM work.</span></div><span class="badge status-warning"><?=count($dashboardCallbackItems)?> Open Callback<?=count($dashboardCallbackItems)===1?'':'s'?></span></div>
+ <div class="table-wrap"><table class="due-table"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Week</th><th>Callback Details</th><th>Status</th><th>Action</th></tr></thead><tbody>
+ <?php foreach ($dashboardCallbackItems as $callbackIndex => $callbackItem): ?>
+ <tr class="pm-warning-row"><td><?=$callbackIndex+1?></td><td><b><?=e($callbackItem['name'])?></b></td><td><?=e($callbackItem['code'])?></td><td><?=e((string)$callbackItem['year'])?> · WW<?=str_pad((string)$callbackItem['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e($callbackItem['remarks'])?><?php if ($callbackItem['qa_comment'] !== ''): ?><br><small>QA: <?=e($callbackItem['qa_comment'])?></small><?php endif; ?></td><td><span class="badge status-warning">Callback</span><br><small><?=($callbackItem['qa_status']==='returned')?'Action Required':'Pending QA Re-Approval'?></small></td><td>
+ <?php if ($callbackItem['qa_status']==='returned'): ?>
+  <?php if ($canSubmitPm): ?><form method="post" onsubmit="return confirm('Mark this callback as complete?')"><input type="hidden" name="action" value="complete_callback"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="callback_key" value="<?=e($callbackItem['key'])?>"><button>Mark Complete</button></form><?php else: ?><button class="btn secondary" disabled>Maintenance completion required</button><?php endif; ?>
+ <?php else: ?><button class="btn secondary" disabled>Awaiting QA</button><?php endif; ?>
+ </td></tr>
+ <?php endforeach; ?>
+ </tbody></table></div>
+</section>
+<?php endif; ?>
 <?php if ($view === 'dashboard' && $isQa): ?>
 <section class="panel">
  <h2>PMs and Callbacks Pending QA Approval</h2>
- <?php $pendingReviews = array_filter($data['qa_reviews'] ?? [], fn($review) => $review['status'] === 'pending'); ?>
+ <?php $pendingReviews = array_filter($data['qa_reviews'] ?? [], fn($review) => ($review['status'] ?? '') === 'pending' && (($review['type'] ?? '') !== 'callback' || !empty($review['maintenance_completed']))); ?>
  <?php if (!$pendingReviews): ?><p>No items awaiting QA approval.</p><?php endif; ?>
  <?php foreach ($pendingReviews as $key => $review): $log = $review['log']; $isCallback = ($review['type'] ?? '') === 'callback'; ?>
  <details id="qa-<?=e($review['submission_id'])?>" style="margin-bottom:12px">
