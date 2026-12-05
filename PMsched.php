@@ -1450,8 +1450,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     header('X-Content-Type-Options: nosniff');
     header('Cache-Control: private, no-store');
     header('Content-Disposition: '.$disposition.'; filename="'.$name.'"');
-    flock($dataLock, LOCK_UN);
-    fclose($dataLock);
+    if (isset($dataLock) && is_resource($dataLock)) { flock($dataLock, LOCK_UN); fclose($dataLock); }
     session_write_close();
     fpassthru($stream);
     fclose($stream);
@@ -1952,12 +1951,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Location: '.$_SERVER['PHP_SELF'].($returnWeek?'?view=dashboard&ww='.$returnWeek.'&year='.$calendarYear:((($_GET['view']??'')==='manage')?$manageScheduleUrl:''))); exit;
 }
 
-if ($currentUser) {
-    $emailResult=sendDueEmailNotifications($data,false);
-    if (($emailResult['sent']+$emailResult['failed'])>0) { auditAction($data,null,'AUTOMATIC_DUE_EMAIL','Due items: '.$emailResult['due'].', sent: '.$emailResult['sent'].', failed: '.$emailResult['failed'].'.'); saveData($data); }
-}
-flock($dataLock, LOCK_UN);
-fclose($dataLock);
+// Reminder emails are sent by the daily 08:00 cron task (PM_RUN_REMINDERS) or the admin button
+// Send Due Email Now, not on page views, so failures cannot repeat on every request.
+if (isset($dataLock) && is_resource($dataLock)) { flock($dataLock, LOCK_UN); fclose($dataLock); }
 
 $calendarMachines = array_map(fn($eq) => calendarEquipment($eq, $calendarYear), $data['equipment']);
 $completed=[];
