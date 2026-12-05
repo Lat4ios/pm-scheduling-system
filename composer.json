@@ -1,12 +1,6 @@
 {
   "name": "company/pm-scheduling-system",
-  "description": "Dependencies for the PM Scheduling System",
+  "description": "PM Scheduling System (no third-party PHP dependencies; email is sent through the Brevo HTTPS API)",
   "type": "project",
-  "require": {
-    "phpmailer/phpmailer": "^6.9"
-  },
-  "config": {
-    "allow-plugins": {},
-    "sort-packages": true
-  }
+  "require": {}
 }

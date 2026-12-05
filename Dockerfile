@@ -1,6 +1,6 @@
 FROM php:8.4-apache
 
-# Install cron, timezone data, Composer build dependencies, and PHP extensions.
+# Install cron, timezone data, and PHP extensions.
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         cron \
@@ -12,8 +12,6 @@ RUN apt-get update \
         libpq-dev \
     && docker-php-ext-install zip curl pdo_pgsql \
     && rm -rf /var/lib/apt/lists/*
-
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 # Configure Apache on Render's expected port and enable security headers.
 RUN a2enmod headers expires \
@@ -32,11 +30,6 @@ RUN a2enmod headers expires \
 RUN printf '%s\n' 'upload_max_filesize=12M' 'post_max_size=14M' > /usr/local/etc/php/conf.d/pm-uploads.ini
 
 WORKDIR /var/www/html
-COPY composer.json /var/www/html/composer.json
-RUN composer validate --no-check-publish \
-    && composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader \
-    && composer clear-cache
-
 COPY PMsched.php /var/www/html/index.php
 RUN mkdir -p /var/data
 COPY database.php /var/www/html/database.php

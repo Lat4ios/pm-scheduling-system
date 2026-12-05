@@ -7,7 +7,7 @@
 */
 declare(strict_types=1);
 
-// PHPMailer is installed during the Docker image build.
+// Optional Composer autoloader (no third-party packages are required).
 $composerAutoload = __DIR__ . '/vendor/autoload.php';
 if (is_file($composerAutoload)) { require_once $composerAutoload; }
 $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
