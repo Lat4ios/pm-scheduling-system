@@ -2454,6 +2454,23 @@ $dueThisWeek=count($dueItems);
 $selectedOverdue=count(array_filter($dueItems,fn($item)=>$item['due_date']<date('Y-m-d')));
 $selectedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$selectedWeek);
 $selectedWeekEnd=$selectedWeekStart->modify('+6 days');
+// Dashboard archive: finalized PM logs for the selected calendar year.
+// QA submissions still awaiting review live in qa_reviews and are intentionally excluded.
+$dashboardCompletedPmItems = [];
+$dashboardEquipmentById = [];
+foreach ($calendarMachines as $completedEquipment) $dashboardEquipmentById[(int)$completedEquipment['id']] = $completedEquipment;
+foreach (($data['logs'] ?? []) as $completedLogIndex => $completedLog) {
+    if ((int)($completedLog['year'] ?? APP_YEAR) !== $calendarYear) continue;
+    $completedEquipment = $dashboardEquipmentById[(int)($completedLog['equipment_id'] ?? 0)] ?? null;
+    $dashboardCompletedPmItems[] = [
+        'log_index' => (int)$completedLogIndex,
+        'log' => $completedLog,
+        'name' => (string)($completedEquipment['name'] ?? $completedLog['equipment_code'] ?? 'Machine'),
+        'code' => (string)($completedLog['equipment_code'] ?? $completedEquipment['code'] ?? ''),
+    ];
+}
+usort($dashboardCompletedPmItems, fn($a,$b) => strcmp((string)($b['log']['created_at'] ?? ''), (string)($a['log']['created_at'] ?? '')));
+
 $recordEquipmentId=max(0,(int)($_GET['equipment_id']??0));
 $recordWorkWeek=max(0,min($weekCount,(int)($_GET['record_ww']??0)));
 $recordSearchSubmitted=$view==='records' && array_key_exists('equipment_id',$_GET) && array_key_exists('record_ww',$_GET);
@@ -2672,6 +2689,26 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="card"><span>Open PM Dues</span><b style="color:var(--red)"><?=$dueThisWeek?></b></div>
  <div class="card"><span>Completed PM</span><b style="color:var(--green)"><?=$completedThisWeek?></b></div>
  <div class="card"><span>Overdue</span><b style="color:var(--red)"><?=$selectedOverdue?></b></div>
+</section>
+<?php endif;?>
+<?php if($view==='dashboard'):?>
+<section class="panel">
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">Completed PMs — <?=e((string)$calendarYear)?></h2><span>Finalized PM completion records for this year. Select Download PDF to print or save an individual completed log sheet as PDF.</span></div><span class="badge status-done"><?=count($dashboardCompletedPmItems)?> Completed PM<?=count($dashboardCompletedPmItems)===1?'':'s'?></span></div>
+ <div class="table-wrap" style="max-height:460px"><table class="due-table" id="completedPmTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Week</th><th>Completed Date</th><th>Completed By</th><th>Action</th></tr></thead><tbody>
+ <?php if(!$dashboardCompletedPmItems):?><tr><td colspan="7" style="text-align:center;padding:24px">No completed PM records for <?=e((string)$calendarYear)?>.</td></tr><?php endif;?>
+ <?php foreach($dashboardCompletedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='dashboardCompletedSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];?>
+ <tr><td><?=$completedIndex+1?></td><td><b><?=e($completedItem['name'])?></b></td><td><?=e($completedItem['code'])?></td><td><?=e((string)$completedLog['year'])?> · WW<?=str_pad((string)($completedLog['week']??0),2,'0',STR_PAD_LEFT)?></td><td><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></td><td><?=e((string)($completedLog['technician']??'—'))?></td><td><button type="button" class="btn secondary" onclick="printRecord('<?=e($completedSheetId)?>')">Print / Download PDF</button></td></tr>
+ <?php endforeach;?>
+ </tbody></table></div>
+ <?php foreach($dashboardCompletedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='dashboardCompletedSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];$completedQa=$completedLog['qa_approval']??null;?>
+ <article class="record-sheet dashboard-print-source" id="<?=e($completedSheetId)?>" style="display:none">
+  <h3><?=e($completedItem['code'])?> — PM Completion Log Sheet</h3><p><?=e($completedItem['name'])?> · <?=e((string)($completedLog['year']??''))?> WW<?=str_pad((string)($completedLog['week']??0),2,'0',STR_PAD_LEFT)?> · <?=e(frequencyName((string)($completedLog['frequency']??'')))?></p>
+  <div class="record-meta"><div><b>Machine</b><br><?=e($completedItem['name'])?></div><div><b>Equipment ID</b><br><?=e($completedItem['code'])?></div><div><b>PM Work Date</b><br><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($completedLog['frequency']??'')).' – '.frequencyName((string)($completedLog['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($completedLog['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($completedLog['created_at'])?date('d/m/Y H:i:s',strtotime($completedLog['created_at'])):'—')?></div><div><b>Reference Document #</b><br><?=e((string)($completedLog['work_order']??'FF ASM 10'))?></div><div><b>Overall Remarks</b><br><?=e((string)($completedLog['remarks']??'—'))?></div></div>
+  <?php if(is_array($completedQa)):?><div class="record-meta"><div><b>QA Approved By</b><br><?=e((string)($completedQa['reviewer']??'—'))?></div><div><b>QA Approval Date (IST)</b><br><?=e(!empty($completedQa['reviewed_at'])?date('d/m/Y H:i:s',strtotime($completedQa['reviewed_at'])):'—')?></div><div><b>QA Remarks</b><br><?=e((string)($completedQa['comment']??'—'))?></div></div><?php endif;?>
+  <?php if($completedChecklist):?><h4>Completed Checklist</h4><table class="record-checklist"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedChecklist as $completedCheck):?><tr><td><?=e((string)($completedCheck['no']??''))?></td><td><?=e((string)($completedCheck['item']??''))?></td><td><?=e((string)($completedCheck['result']??''))?></td><td><?=e((string)($completedCheck['remarks']??''))?></td></tr><?php endforeach;?></tbody></table><?php else:?><p>No equipment checklist was configured for this completion.</p><?php endif;?>
+  <?php $completedHistory=is_array($completedLog['callback_history']??null)?$completedLog['callback_history']:[];if($completedHistory):?><h4>Callback History</h4><table><thead><tr><th>Callback</th><th>Date and Time</th><th>Updated By</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedHistory as $completedCallback):?><tr><td>#<?=e((string)($completedCallback['callback_no']??''))?></td><td><?=e(!empty($completedCallback['updated_at'])?date('d/m/Y H:i:s',strtotime($completedCallback['updated_at'])):'—')?></td><td><?=e((string)($completedCallback['updated_by']??'—'))?></td><td><?=e((string)($completedCallback['action_remarks']??'—'))?></td></tr><?php endforeach;?></tbody></table><?php endif;?>
+ </article>
+ <?php endforeach;?>
 </section>
 <?php endif;?>
 <?php if($view==='dashboard'):?>
@@ -3195,6 +3232,7 @@ function printAllRecords(){printRecordContent(document.getElementById('recordRes
 function printRecordContent(source,title){
  if(!source)return;
  const content=source.cloneNode(true);
+ content.querySelectorAll('.dashboard-print-source').forEach(element=>element.removeAttribute('style'));
  content.querySelectorAll('button').forEach(button=>button.remove());
  content.querySelectorAll('.table-wrap,table').forEach(element=>element.removeAttribute('style'));
  printExport(title,content);
