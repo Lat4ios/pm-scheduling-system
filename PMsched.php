@@ -1774,7 +1774,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['save_procedure','save_qa_rules','complete_pm','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email'];
+    $loginActions=['save_procedure','save_qa_rules','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email'];
     $adminActions=['save_procedure','save_qa_rules','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','change_admin_password','reset_user_password','send_due_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
@@ -1784,7 +1784,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action==='set_frequency') { http_response_code(403); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Administrator access required']); exit; }
         setFlash('Administrator access is required for this action.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    if (in_array($action, ['complete_pm', 'callback_pm'], true) && !$canSubmitPm) {
+    if (in_array($action, ['complete_pm', 'complete_callback', 'callback_pm'], true) && !$canSubmitPm) {
         http_response_code(403);
         exit('QA accounts can review submitted PMs and callbacks. Maintenance submits the work.');
     }
@@ -2042,7 +2042,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'delete_checklist_item') {
         $templateId=(int)($_POST['template_id']??0); $itemId=(int)($_POST['item_id']??0); $modelNumber=''; foreach ($data['checklist_templates'] as &$template) if ((int)$template['id']===$templateId) { $modelNumber=$template['model_number']; $template['items']=array_values(array_filter($template['items']??[],fn($item)=>(int)$item['id']!==$itemId)); break; } unset($template); auditAction($data,$currentUser,'DELETE_CHECKLIST_ITEM',$modelNumber.' checklist item '.$itemId.' deleted.'); saveData($data); setFlash('Checklist item deleted.'); header('Location: '.$_SERVER['PHP_SELF'].'?view=checklists&model_number='.urlencode($modelNumber)); exit;
     }
-    if (in_array($action, ['save_qa_rules', 'complete_pm', 'review_pm', 'callback_pm'], true)
+    if (in_array($action, ['save_qa_rules', 'complete_pm', 'complete_callback', 'review_pm', 'callback_pm'], true)
         && (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token']))) {
         http_response_code(403);
         exit('The PM form has expired. Reload the page and try again.');
@@ -2057,6 +2057,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         saveData($data);
         setFlash('QA approval settings saved.');
         header('Location: '.$_SERVER['PHP_SELF'].'?view=configuration'); exit;
+    }
+    if ($action === 'complete_callback') {
+        $key = (string)($_POST['callback_key'] ?? '');
+        $review = $data['qa_reviews'][$key] ?? null;
+        if (!$canSubmitPm) {
+            http_response_code(403);
+            exit('Maintenance access is required to complete callback work.');
+        }
+        if (!$review || ($review['type'] ?? '') !== 'callback' || ($review['status'] ?? '') !== 'returned') {
+            setFlash('This callback is no longer available to complete. Refresh the dashboard and check its latest status.');
+        } else {
+            $callbackSubmission = $review['log'] ?? [];
+            $applied = false;
+            foreach ($data['logs'] as &$targetLog) {
+                if (callbackReviewKey($targetLog) !== $key) continue;
+                $callbackNumber = applyCallback($targetLog, $callbackSubmission);
+                unset($data['qa_reviews'][$key]);
+                auditAction($data, $currentUser, 'COMPLETE_CALLBACK', (string)($targetLog['equipment_code'] ?? 'Machine').', callback '.$callbackNumber.' completed.');
+                $applied = true;
+                break;
+            }
+            unset($targetLog);
+            if ($applied) {
+                saveData($data);
+                setFlash('Callback marked complete and callback history updated.');
+            } else {
+                setFlash('The original PM record could not be found. No callback changes were saved.');
+            }
+        }
+        header('Location: '.$_SERVER['PHP_SELF'].'?view=dashboard&year='.$calendarYear); exit;
     }
     if ($action === 'review_pm') {
         $key = (string)($_POST['pm_key'] ?? '');
@@ -2348,6 +2378,27 @@ foreach ($calendarMachines as $eq) {
         'qa_review'=>$data['qa_reviews'][$calendarYear.'-'.$eq['id'].'-'.$selectedWeek]??null
     ];
 }
+// Put callback work in the same dashboard pending-task list as scheduled PMs.
+foreach ($dashboardCallbackItems as $callbackItem) {
+    $dueItems[] = [
+        'id' => 0,
+        'name' => $callbackItem['name'],
+        'code' => $callbackItem['code'],
+        'frequency' => $callbackItem['frequency'],
+        'completed' => false,
+        'due_date' => substr($callbackItem['submitted_at'], 0, 10) ?: date('Y-m-d'),
+        'week' => $callbackItem['week'],
+        'year' => $callbackItem['year'],
+        'qa_review' => [
+            'status' => $callbackItem['qa_status'],
+            'submission_id' => $data['qa_reviews'][$callbackItem['key']]['submission_id'] ?? '',
+            'log' => $data['qa_reviews'][$callbackItem['key']]['log'] ?? [],
+        ],
+        'is_callback' => true,
+        'callback_key' => $callbackItem['key'],
+        'callback_remarks' => $callbackItem['remarks'],
+    ];
+}
 usort($dueItems,fn($a,$b)=>strcmp($a['due_date'],$b['due_date']));
 $dueThisWeek=count($dueItems);
 $selectedOverdue=count(array_filter($dueItems,fn($item)=>$item['due_date']<date('Y-m-d')));
@@ -2559,24 +2610,18 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="card"><span>Overdue</span><b style="color:var(--red)"><?=$selectedOverdue?></b></div>
 </section>
 <?php endif;?>
-<?php if($view==='dashboard' && $dashboardCallbackItems): ?>
-<section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">Machines with Callback</h2><span>Callback items remain visible on the dashboard until QA resolves them.</span></div><span class="badge status-warning"><?=count($dashboardCallbackItems)?> CALLBACK</span></div>
- <div class="table-wrap"><table class="due-table"><thead><tr><th>Machine</th><th>Equipment ID</th><th>PM Week</th><th>Submitted By</th><th>Callback Remarks</th><th>Status</th></tr></thead><tbody>
- <?php foreach($dashboardCallbackItems as $callbackItem): ?><tr><td><b><?=e($callbackItem['name'])?></b></td><td><?=e($callbackItem['code'])?></td><td><?=e((string)$callbackItem['year'])?> WW<?=str_pad((string)$callbackItem['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e($callbackItem['submitted_by'])?></td><td><?=e($callbackItem['remarks'])?><?php if($callbackItem['qa_comment']!==''): ?><br><small>QA: <?=e($callbackItem['qa_comment'])?></small><?php endif; ?></td><td><span class="badge status-warning">CALLBACK</span><br><small><?=($callbackItem['qa_status']==='pending')?'Pending QA approval':'Returned for correction'?></small></td></tr><?php endforeach; ?>
- </tbody></table></div>
-</section>
-<?php endif; ?>
 <?php if($view==='dashboard'):?>
 <section class="panel">
  <div class="toolbar"><div><h2 style="margin:0 0 4px">PM Due List — WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></h2><span><?=e($selectedWeekStart->format('M d'))?>–<?=e($selectedWeekEnd->format('M d, Y'))?></span></div><form method="get" style="margin-left:auto"><input type="hidden" name="view" value="dashboard"><input type="hidden" name="year" value="<?=$calendarYear?>"><select name="ww" onchange="this.form.submit()" aria-label="Select Work Week"><?php for($ww=1;$ww<=$weekCount;$ww++):$wwStart=(new DateTimeImmutable())->setISODate($calendarYear,$ww);?><option value="<?=$ww?>" <?=$ww===$selectedWeek?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?> · <?=e($wwStart->format('M d'))?>–<?=e($wwStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select></form><input id="dueSearch" class="search" placeholder="Search equipment name..."><select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select><button type="button" id="soundAlarmButton" class="btn secondary" onclick="toggleOverdueAlarm()">Due Alarm ON</button></div>
  <div class="table-wrap" style="max-height:none"><table class="due-table" id="dueTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Due Date</th><th>Frequency Level</th><th>Status</th><th>Action</th></tr></thead><tbody>
  <?php if(!$dueItems):?><tr><td colspan="7" style="text-align:center;padding:28px">No PM is scheduled for this week.</td></tr><?php endif;?>
- <?php foreach($dueItems as $i=>$item):$daysRemaining=(int)(new DateTimeImmutable(date('Y-m-d')))->diff(new DateTimeImmutable($item['due_date']))->format('%r%a');$alarmClass=$daysRemaining<=0?'pm-warning-row':($daysRemaining<=2?'pm-upcoming-row':'');$statusText=$daysRemaining<0?'Overdue':($daysRemaining===0?'Due Today':($daysRemaining<=2?'Due in '.$daysRemaining.' Day'.($daysRemaining===1?'':'s'):'Scheduled'));$statusClass=$daysRemaining<0?'status-overdue':($daysRemaining<=2?'status-warning':'status-due');?>
- <tr class="<?=$alarmClass?>" data-due-alarm="<?=$daysRemaining<=0?'1':'0'?>" data-code="<?=e(strtolower($item['code']))?>" data-search="<?=e(strtolower($item['name'].' '.$item['code'].' '.frequencyName($item['frequency']).' '.$item['due_date']))?>"><td><?=$i+1?></td><td><b><?=e($item['name'])?></b></td><td><?=e($item['code'])?></td><td><b><?=e((new DateTimeImmutable($item['due_date']))->format('d/m/Y'))?></b></td><td><span class="badge f-<?=e(frequencyCode($item['frequency']))?>"><?=e(frequencyCode($item['frequency']))?> – <?=e(frequencyName($item['frequency']))?></span></td><td><span class="badge <?=$statusClass?> <?=($daysRemaining>0&&$daysRemaining<=2)?'status-alarm':''?>"><?=e($statusText)?></span>
+ <?php foreach($dueItems as $i=>$item):$isCallbackTask=!empty($item['is_callback']);$daysRemaining=(int)(new DateTimeImmutable(date('Y-m-d')))->diff(new DateTimeImmutable($item['due_date']))->format('%r%a');$alarmClass=$isCallbackTask?'pm-warning-row':($daysRemaining<=0?'pm-warning-row':($daysRemaining<=2?'pm-upcoming-row':''));$statusText=$isCallbackTask?'Callback':($daysRemaining<0?'Overdue':($daysRemaining===0?'Due Today':($daysRemaining<=2?'Due in '.$daysRemaining.' Day'.($daysRemaining===1?'':'s'):'Scheduled')));$statusClass=$isCallbackTask?'status-warning':($daysRemaining<0?'status-overdue':($daysRemaining<=2?'status-warning':'status-due'));?>
+ <tr class="<?=$alarmClass?>" data-due-alarm="<?=$daysRemaining<=0?'1':'0'?>" data-code="<?=e(strtolower($item['code']))?>" data-search="<?=e(strtolower($item['name'].' '.$item['code'].' '.frequencyName($item['frequency']).' '.$item['due_date'].' '.($isCallbackTask?'callback':'')))?>"><td><?=$i+1?></td><td><b><?=e($item['name'])?></b></td><td><?=e($item['code'])?></td><td><b><?=$isCallbackTask?'Callback received '.e((new DateTimeImmutable($item['due_date']))->format('d/m/Y')):e((new DateTimeImmutable($item['due_date']))->format('d/m/Y'))?></b></td><td><span class="badge f-<?=e(frequencyCode($item['frequency']))?>"><?=e(frequencyCode($item['frequency']))?> – <?=e(frequencyName($item['frequency']))?></span></td><td><span class="badge <?=$statusClass?> <?=($daysRemaining>0&&$daysRemaining<=2)?'status-alarm':''?>"><?=e($statusText)?></span><?php if($isCallbackTask && !empty($item['callback_remarks'])):?><br><small><?=e($item['callback_remarks'])?></small><?php endif;?>
  <?php if(($item['qa_review']['status']??'')==='pending'):?><br><b>Pending QA Approval</b>
  <?php elseif(($item['qa_review']['status']??'')==='returned'):?><br><b>Returned by QA</b><br><?=e($item['qa_review']['review']['comment'])?><?php endif;?>
- </td><td><?php if(($item['qa_review']['status']??'')==='pending'):?>
+ </td><td><?php if($isCallbackTask && ($item['qa_review']['status']??'')==='returned'):?>
+  <?php if($canSubmitPm):?><form method="post" onsubmit="return confirm('Mark this callback as complete?')"><input type="hidden" name="action" value="complete_callback"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="callback_key" value="<?=e($item['callback_key'])?>"><button>Mark Complete</button></form><?php else:?><button class="btn secondary" disabled>Awaiting Maintenance</button><?php endif;?>
+ <?php elseif(($item['qa_review']['status']??'')==='pending'):?>
   <?php if($isQa && (int)$item['qa_review']['log']['user_id'] !== (int)$currentUser['id']):?>
   <a class="btn" href="#qa-<?=e($item['qa_review']['submission_id'])?>" onclick="document.getElementById(this.hash.slice(1)).open=true">QA Approval</a>
   <?php else:?><button type="button" disabled>QA Approval</button><?php endif;?>
