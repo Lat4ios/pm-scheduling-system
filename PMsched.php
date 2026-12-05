@@ -2059,6 +2059,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         header('Location: '.$_SERVER['PHP_SELF'].'?view=configuration'); exit;
     }
     if ($action === 'complete_callback') {
+        // Backward-compatible POST handling for older pages. New dashboard actions
+        // open the standard PM Completion Log Sheet and submit through complete_pm.
         $key = (string)($_POST['callback_key'] ?? '');
         $review = $data['qa_reviews'][$key] ?? null;
         if (!$canSubmitPm) {
@@ -2068,22 +2070,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$review || ($review['type'] ?? '') !== 'callback'
             || !(($review['status'] ?? '') === 'returned'
                 || (($review['status'] ?? '') === 'pending' && empty($review['maintenance_completed'])))) {
-            setFlash('This callback is no longer available to complete. Refresh the dashboard and check its latest status.');
+            setFlash('This callback is no longer available. Refresh the dashboard and check its latest status.');
         } else {
-            // Maintenance has completed the callback work. Keep the callback open
-            // and send this submission back to QA for final approval.
-            $callbackSubmission = $review['log'] ?? [];
-            $callbackSubmission['technician'] = $currentUser['name'].' ('.$currentUser['employee_no'].')';
-            $callbackSubmission['user_id'] = $currentUser['id'];
-            $callbackSubmission['created_at'] = date('c');
-            $data['qa_reviews'][$key]['log'] = $callbackSubmission;
-            $data['qa_reviews'][$key]['status'] = 'pending';
-            $data['qa_reviews'][$key]['maintenance_completed'] = true;
-            $data['qa_reviews'][$key]['submission_id'] = bin2hex(random_bytes(16));
-            unset($data['qa_reviews'][$key]['review']);
-            auditAction($data, $currentUser, 'COMPLETE_CALLBACK', (string)($callbackSubmission['equipment_code'] ?? 'Machine').', callback work completed and resubmitted for QA approval.');
-            saveData($data);
-            setFlash('Callback marked complete and submitted to QA for re-approval.');
+            setFlash('Open Mark Complete again and complete the PM Completion Log Sheet to resubmit this callback to QA.');
         }
         header('Location: '.$_SERVER['PHP_SELF'].'?view=dashboard&year='.$calendarYear); exit;
     }
@@ -2150,18 +2139,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $checklist=[]; $validationError='';
         $year = $calendarYear;
         $key = $year.'-'.$id.'-'.$week;
-        $review = $data['qa_reviews'][$key] ?? null;
+        $callbackKey = trim((string)($_POST['callback_key'] ?? ''));
+        $isCallbackCompletion = $callbackKey !== '';
+        $review = $isCallbackCompletion ? ($data['qa_reviews'][$callbackKey] ?? null) : ($data['qa_reviews'][$key] ?? null);
         [$expectedFrequency, $dueDate] = $equipmentRecord && $week >= 1 && $week <= $weekCount
             ? pmScheduleOccurrence($equipmentRecord, $year, $week) : ['', ''];
         $performedOn = (string)($_POST['completed_on'] ?? date('Y-m-d'));
         $parsedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $performedOn);
-        if (!in_array($frequency, ['W', 'M', 'Q', 'H', 'A'], true) || $dueDate === '' || $frequency !== $expectedFrequency) {
+        if (!$equipmentRecord || !in_array($frequency, ['W', 'M', 'Q', 'H', 'A'], true) || $week < 1 || $week > $weekCount) {
+            $validationError = 'The PM request does not match a valid equipment schedule.';
+        } elseif ($isCallbackCompletion && (($review['type'] ?? '') !== 'callback'
+            || (int)($review['log']['equipment_id'] ?? 0) !== $id
+            || (int)($review['log']['week'] ?? 0) !== $week
+            || (string)($review['log']['frequency'] ?? '') !== $frequency
+            || !(($review['status'] ?? '') === 'returned' || (($review['status'] ?? '') === 'pending' && empty($review['maintenance_completed']))))) {
+            $validationError = 'This callback is no longer available for completion. Refresh the dashboard.';
+        } elseif (!$isCallbackCompletion && ($dueDate === '' || $frequency !== $expectedFrequency)) {
             $validationError = 'The PM request does not match a scheduled occurrence with a due date.';
         } elseif (!$parsedDate || $parsedDate->format('Y-m-d') !== $performedOn || $performedOn > date('Y-m-d')) {
             $validationError = 'Enter a valid PM work date on or before today.';
-        } elseif (($review['status'] ?? '') === 'pending') {
+        } elseif (!$isCallbackCompletion && ($review['status'] ?? '') === 'pending') {
             $validationError = 'This PM is already pending QA approval.';
-        } else {
+        } elseif (!$isCallbackCompletion) {
             foreach ($data['logs'] as $existingLog) {
                 if ((int)$existingLog['year'] === $year && (int)$existingLog['equipment_id'] === $id
                     && (int)$existingLog['week'] === $week) {
@@ -2184,7 +2183,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         else {
             $log=['equipment_id'=>$id,'equipment_code'=>$equipmentRecord['code'],'frequency'=>$frequency,'week'=>$week,'year'=>$calendarYear,'completed_on'=>$performedOn,'technician'=>$currentUser['name'].' ('.$currentUser['employee_no'].')','user_id'=>$currentUser['id'],'work_order'=>'FF ASM 10','remarks'=>trim((string)($_POST['remarks']??'')),'checklist'=>$checklist,'created_at'=>date('c')];
             $reference = $equipmentRecord['code'].', '.$year.' WW'.$week.', '.$frequency;
-            if ($review || qaRequiredForDueDate($qaRules, $dueDate, date('Y-m-d'))) {
+            if ($isCallbackCompletion) {
+                $log['callback_remarks'] = (string)($review['log']['remarks'] ?? '');
+                $data['qa_reviews'][$callbackKey]['log'] = $log;
+                $data['qa_reviews'][$callbackKey]['status'] = 'pending';
+                $data['qa_reviews'][$callbackKey]['maintenance_completed'] = true;
+                $data['qa_reviews'][$callbackKey]['submission_id'] = bin2hex(random_bytes(16));
+                unset($data['qa_reviews'][$callbackKey]['review']);
+                auditAction($data, $currentUser, 'COMPLETE_CALLBACK', $reference.' callback completion log sheet submitted for QA re-approval.');
+                setFlash('Callback completion log sheet submitted. Pending QA re-approval.');
+            } elseif ($review || qaRequiredForDueDate($qaRules, $dueDate, date('Y-m-d'))) {
                 $data['qa_reviews'][$key] = [
                     'submission_id' => bin2hex(random_bytes(16)),
                     'status' => 'pending',
@@ -2352,6 +2360,7 @@ foreach (($data['qa_reviews'] ?? []) as $callbackKey => $callbackReview) {
     if (!$callbackEquipment) continue;
     $dashboardCallbackItems[] = [
         'key' => (string)$callbackKey,
+        'equipment_id' => $callbackEquipmentId,
         'name' => (string)($callbackEquipment['name'] ?? $callbackLog['equipment_code'] ?? 'Machine'),
         'code' => (string)($callbackLog['equipment_code'] ?? $callbackEquipment['code'] ?? ''),
         'year' => (int)($callbackLog['year'] ?? $calendarYear),
@@ -2383,7 +2392,8 @@ foreach ($calendarMachines as $eq) {
 // Put callback work in the same dashboard pending-task list as scheduled PMs.
 foreach ($dashboardCallbackItems as $callbackItem) {
     $dueItems[] = [
-        'id' => 0,
+        'id' => $callbackItem['equipment_id'],
+        'equipment_id' => $callbackItem['equipment_id'],
         'name' => $callbackItem['name'],
         'code' => $callbackItem['code'],
         'frequency' => $callbackItem['frequency'],
@@ -2580,7 +2590,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <?php foreach ($dashboardCallbackItems as $callbackIndex => $callbackItem): ?>
  <tr class="pm-warning-row"><td><?=$callbackIndex+1?></td><td><b><?=e($callbackItem['name'])?></b></td><td><?=e($callbackItem['code'])?></td><td><?=e((string)$callbackItem['year'])?> · WW<?=str_pad((string)$callbackItem['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e($callbackItem['remarks'])?><?php if ($callbackItem['qa_comment'] !== ''): ?><br><small>QA: <?=e($callbackItem['qa_comment'])?></small><?php endif; ?></td><td><span class="badge status-warning">Callback</span><br><small><?=($callbackItem['qa_status']==='returned')?'Action Required':'Pending QA Re-Approval'?></small></td><td>
  <?php if ($callbackItem['qa_status']==='returned'): ?>
-  <?php if ($canSubmitPm): ?><form method="post" onsubmit="return confirm('Mark this callback as complete?')"><input type="hidden" name="action" value="complete_callback"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="callback_key" value="<?=e($callbackItem['key'])?>"><button>Mark Complete</button></form><?php else: ?><button class="btn secondary" disabled>Maintenance completion required</button><?php endif; ?>
+  <?php if ($canSubmitPm): ?><button type="button" onclick='openCompletion(<?= (int)$callbackItem['equipment_id'] ?>,<?= (int)$callbackItem['week'] ?>,<?= json_encode($callbackItem['frequency'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['name'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['code'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['key'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>)'>Mark Complete</button><?php else: ?><button class="btn secondary" disabled>Maintenance completion required</button><?php endif; ?>
  <?php else: ?><button class="btn secondary" disabled>Awaiting QA</button><?php endif; ?>
  </td></tr>
  <?php endforeach; ?>
@@ -2636,7 +2646,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <?php if(($item['qa_review']['status']??'')==='pending'):?><br><b>Pending QA Re-Approval</b>
  <?php elseif(($item['qa_review']['status']??'')==='returned'):?><br><b>Callback — Action Required</b><br><?=e($item['qa_review']['review']['comment']??'Complete the callback work and resubmit to QA.')?><?php endif;?>
  </td><td><?php if($isCallbackTask && ($item['qa_review']['status']??'')==='returned'):?>
-  <?php if($canSubmitPm):?><form method="post" onsubmit="return confirm('Mark this callback as complete?')"><input type="hidden" name="action" value="complete_callback"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="callback_key" value="<?=e($item['callback_key'])?>"><button>Mark Complete</button></form><?php else:?><button class="btn secondary" disabled>Awaiting Maintenance</button><?php endif;?>
+  <?php if($canSubmitPm):?><button type="button" onclick='openCompletion(<?=$item['equipment_id']?>,<?=$item['week']?>,<?=json_encode($item['frequency'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item['name'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item['code'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item['callback_key'],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Mark Complete</button><?php else:?><button class="btn secondary" disabled>Awaiting Maintenance</button><?php endif;?>
  <?php elseif(($item['qa_review']['status']??'')==='pending'):?>
   <?php if($isQa && (int)$item['qa_review']['log']['user_id'] !== (int)$currentUser['id']):?>
   <a class="btn" href="#qa-<?=e($item['qa_review']['submission_id'])?>" onclick="document.getElementById(this.hash.slice(1)).open=true">QA Approval</a>
@@ -2988,7 +2998,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <div class="modal" id="equipmentModal"><div class="modal-box"><h2 id="eqTitle">Add Equipment</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_equipment"><input type="hidden" name="id" id="eqId" value="0"><label class="field full">Equipment Name<input name="name" id="eqName" required></label><label class="field full">Equipment ID<input name="code" id="eqCode" required></label><fieldset class="field full"><legend><b>Applicable PM Frequencies</b></legend><div class="frequency-choices"><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="W"> W – Weekly</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="M"> M – Monthly (every 4 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="Q"> Q – Quarterly (every 12 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="H"> H – Semi-annual (every 26 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="A"> A – Annual (52-week slot)</label></div><small>Frequency codes follow the revised Excel calendar: W, M, Q, H and A. At overlaps, Annual takes priority over Semi-annual, Quarterly, Monthly and Weekly.</small></fieldset><label class="field">Enrollment / First Weekly PM Date<input type="date" name="enrollment_date" id="eqEnrollmentDate" value="<?=($calendarYear===$currentIsoYear?date('Y-m-d'):(new DateTimeImmutable())->setISODate($calendarYear,1)->format('Y-m-d'))?>" required></label><label class="field">Starting Work Week<select name="start_week" id="eqStartWeek" required><?php for($ww=1;$ww<=$weekCount;$ww++):?><option value="<?=$ww?>" <?=$ww===(int)date('W')?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?></option><?php endfor;?></select></label><div class="field full"><small>The date and work week stay aligned. W=1 week, M=4 weeks, Q=12 weeks, H=26 weeks, and A=52 weeks. Saturday is allowed; a Sunday due date advances to Saturday.</small></div><button type="button" class="btn secondary" onclick="closeModal('equipmentModal')">Cancel</button><button>Save and Generate Schedule</button></form></div></div>
 <div class="modal" id="loginModal"><div class="modal-box"><h2>User Login</h2><form method="post" class="grid"><input type="hidden" name="action" value="login"><label class="field full">Employee No.<input name="employee_no" autocomplete="username" required></label><label class="field full">Password<input type="password" name="password" autocomplete="current-password" required></label><button type="button" class="btn secondary" onclick="closeModal('loginModal')">Cancel</button><button>Log In</button></form></div></div>
 <div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request must be approved by the Administrator before login.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="QA">QA</option><option value="Administrator">Administrator</option></select></label><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
-<div class="modal" id="completeModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Completion Log Sheet</h2><p id="completionLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="complete_pm"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="return_ww" value="<?=$selectedWeek?>"><input type="hidden" name="id" id="completeId"><input type="hidden" name="week" id="completeWeek"><input type="hidden" name="frequency" id="completeFrequency"><input type="hidden" name="equipment_code" id="completeCode"><label class="field">PM Work Date<input type="date" name="completed_on" value="<?=date('Y-m-d')?>" required></label><label class="field">Recorded By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input name="work_order" value="FF ASM 10" readonly></label><div class="field full" id="checklistSection" style="display:none"><h3 id="checklistTitle">PM Checklist</h3><small id="checklistLevelNote" hidden></small><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="checklistBody"></tbody></table></div><small>All displayed items are mandatory. An NG result requires remarks.</small></div><label class="field full">Overall Remarks<textarea name="remarks" rows="3"></textarea></label><button type="button" class="btn secondary" onclick="closeModal('completeModal')">Cancel</button><button>Submit PM Log Sheet</button></form></div></div>
+<div class="modal" id="completeModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Completion Log Sheet</h2><p id="completionLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="complete_pm"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="return_ww" value="<?=$selectedWeek?>"><input type="hidden" name="id" id="completeId"><input type="hidden" name="week" id="completeWeek"><input type="hidden" name="frequency" id="completeFrequency"><input type="hidden" name="equipment_code" id="completeCode"><input type="hidden" name="callback_key" id="completeCallbackKey" value=""><label class="field">PM Work Date<input type="date" name="completed_on" value="<?=date('Y-m-d')?>" required></label><label class="field">Recorded By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input name="work_order" value="FF ASM 10" readonly></label><div class="field full" id="checklistSection" style="display:none"><h3 id="checklistTitle">PM Checklist</h3><small id="checklistLevelNote" hidden></small><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="checklistBody"></tbody></table></div><small>All displayed items are mandatory. An NG result requires remarks.</small></div><label class="field full">Overall Remarks<textarea name="remarks" rows="3"></textarea></label><button type="button" class="btn secondary" onclick="closeModal('completeModal')">Cancel</button><button>Submit PM Log Sheet</button></form></div></div>
 <div class="modal" id="callbackModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Callback Checklist</h2><p id="callbackLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="callback_pm">
 <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
 <input type="hidden" name="callback_key" id="callbackKey">
@@ -3058,7 +3068,8 @@ function checklistItemApplies(itemFrequencies,scheduledFrequency){
 }
 function openLogin(){document.getElementById('loginModal').classList.add('show')}
 function openSignup(){const modal=document.getElementById('signupModal');modal.querySelectorAll('input[name="email"],input[name="photo"]').forEach(input=>input.required=false);modal.classList.add('show')}
-function openCompletion(id,week,freq,name,code){
+function openCompletion(id,week,freq,name,code,callbackKey=''){
+ document.getElementById('completeCallbackKey').value=callbackKey||'';
  document.getElementById('completeId').value=id;
  document.getElementById('completeWeek').value=week;
  document.getElementById('completeFrequency').value=freq;
