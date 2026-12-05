@@ -31,14 +31,8 @@ RUN printf '%s\n' 'upload_max_filesize=12M' 'post_max_size=14M' > /usr/local/etc
 
 WORKDIR /var/www/html
 COPY PMsched.php /var/www/html/index.php
-# Generate rewrite rules during the image build so deployment does not depend
-# on a separately committed .htaccess file.
-RUN printf '%s\\n' \\
-    'RewriteEngine On' \\
-    'RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]' \\
-    'RewriteRule ^api/machines/?$ index.php?api=machines [QSA,L]' \\
-    'RewriteRule ^api/machines/([^/]+)/?$ index.php?api=machine&machine_id=$1 [B,QSA,L]' \\
-    > /var/www/html/.htaccess
+# Generate rewrite rules during the image build.
+RUN printf '%s\n' 'RewriteEngine On' 'RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]' 'RewriteRule ^api/machines/?$ index.php?api=machines [QSA,L]' 'RewriteRule ^api/machines/([^/]+)/?$ index.php?api=machine&machine_id=$1 [B,QSA,L]' > /var/www/html/.htaccess
 RUN mkdir -p /var/data
 COPY database.php /var/www/html/database.php
 COPY database-bootstrap.php /var/www/html/database-bootstrap.php
