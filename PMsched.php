@@ -2140,11 +2140,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $id=(int)($_POST['id']??0); $week=(int)($_POST['week']??0); $frequency=(string)($_POST['frequency']??''); $equipmentRecord=null;
         foreach ($data['equipment'] as $eq) if ((int)$eq['id']===$id) { $equipmentRecord=calendarEquipment($eq, $calendarYear); break; }
         $checklist=[]; $validationError='';
-        $year = $calendarYear;
-        $key = $year.'-'.$id.'-'.$week;
         $callbackKey = trim((string)($_POST['callback_key'] ?? ''));
         $isCallbackCompletion = $callbackKey !== '';
-        $review = $isCallbackCompletion ? ($data['qa_reviews'][$callbackKey] ?? null) : ($data['qa_reviews'][$key] ?? null);
+        $review = $isCallbackCompletion ? ($data['qa_reviews'][$callbackKey] ?? null) : null;
+        $year = $isCallbackCompletion ? (int)($review['log']['year'] ?? $calendarYear) : $calendarYear;
+        $key = $year.'-'.$id.'-'.$week;
+        if (!$isCallbackCompletion) $review = $data['qa_reviews'][$key] ?? null;
         [$expectedFrequency, $dueDate] = $equipmentRecord && $week >= 1 && $week <= $weekCount
             ? pmScheduleOccurrence($equipmentRecord, $year, $week) : ['', ''];
         $performedOn = (string)($_POST['completed_on'] ?? date('Y-m-d'));
@@ -2184,7 +2185,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($validationError!=='') setFlash($validationError);
         else {
-            $log=['equipment_id'=>$id,'equipment_code'=>$equipmentRecord['code'],'frequency'=>$frequency,'week'=>$week,'year'=>$calendarYear,'completed_on'=>$performedOn,'technician'=>$currentUser['name'].' ('.$currentUser['employee_no'].')','user_id'=>$currentUser['id'],'work_order'=>'FF ASM 10','remarks'=>trim((string)($_POST['remarks']??'')),'checklist'=>$checklist,'created_at'=>date('c')];
+            $log=['equipment_id'=>$id,'equipment_code'=>$equipmentRecord['code'],'frequency'=>$frequency,'week'=>$week,'year'=>$year,'completed_on'=>$performedOn,'technician'=>$currentUser['name'].' ('.$currentUser['employee_no'].')','user_id'=>$currentUser['id'],'work_order'=>'FF ASM 10','remarks'=>trim((string)($_POST['remarks']??'')),'checklist'=>$checklist,'created_at'=>date('c')];
             $reference = $equipmentRecord['code'].', '.$year.' WW'.$week.', '.$frequency;
             if ($isCallbackCompletion) {
                 $log['callback_remarks'] = (string)($review['log']['remarks'] ?? '');
@@ -2408,12 +2409,19 @@ foreach (($data['qa_reviews'] ?? []) as $returnedKey => $returnedReview) {
 }
 usort($dashboardCallbackItems, fn($a,$b)=>strcmp($b['submitted_at'],$a['submitted_at']));
 $scheduledThisWeek=0; $completedThisWeek=0;
+// Keep every item in the priority correction table out of the routine PM Due List.
+// Match by equipment, year and work week so callback/returned items are not duplicated.
+$priorityCorrectionKeys = [];
+foreach ($dashboardCallbackItems as $priorityItem) {
+    $priorityCorrectionKeys[(int)$priorityItem['year'].'|'.(int)$priorityItem['equipment_id'].'|'.(int)$priorityItem['week']] = true;
+}
 foreach ($calendarMachines as $eq) {
     [$frequency, $dueDate] = pmScheduleOccurrence($eq, $calendarYear, $selectedWeek);
     if ($dueDate==='' || $frequency==='') continue;
     $scheduledThisWeek++;
     $key=$eq['id'].'-'.$selectedWeek;
     if (isset($completed[$key])) { $completedThisWeek++; continue; }
+    if (isset($priorityCorrectionKeys[$calendarYear.'|'.(int)$eq['id'].'|'.$selectedWeek])) continue;
     $dueItems[]=[
         'id'=>$eq['id'], 'name'=>$eq['name'], 'code'=>$eq['code'],
         'frequency'=>$frequency, 'completed'=>false,
@@ -2421,28 +2429,7 @@ foreach ($calendarMachines as $eq) {
         'qa_review'=>$data['qa_reviews'][$calendarYear.'-'.$eq['id'].'-'.$selectedWeek]??null
     ];
 }
-// Put callback work in the same dashboard pending-task list as scheduled PMs.
-foreach ($dashboardCallbackItems as $callbackItem) {
-    $dueItems[] = [
-        'id' => $callbackItem['equipment_id'],
-        'equipment_id' => $callbackItem['equipment_id'],
-        'name' => $callbackItem['name'],
-        'code' => $callbackItem['code'],
-        'frequency' => $callbackItem['frequency'],
-        'completed' => false,
-        'due_date' => substr($callbackItem['submitted_at'], 0, 10) ?: date('Y-m-d'),
-        'week' => $callbackItem['week'],
-        'year' => $callbackItem['year'],
-        'qa_review' => [
-            'status' => $callbackItem['qa_status'],
-            'submission_id' => $data['qa_reviews'][$callbackItem['key']]['submission_id'] ?? '',
-            'log' => $data['qa_reviews'][$callbackItem['key']]['log'] ?? [],
-        ],
-        'is_callback' => true,
-        'callback_key' => $callbackItem['key'],
-        'callback_remarks' => $callbackItem['remarks'],
-    ];
-}
+// Priority correction items are intentionally rendered only in their dedicated table.
 usort($dueItems,fn($a,$b)=>strcmp($a['due_date'],$b['due_date']));
 $dueThisWeek=count($dueItems);
 $selectedOverdue=count(array_filter($dueItems,fn($item)=>$item['due_date']<date('Y-m-d')));
@@ -2623,7 +2610,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <tr class="pm-warning-row"><td><?=$callbackIndex+1?></td><td><b><?=e($callbackItem['name'])?></b></td><td><?=e($callbackItem['code'])?></td><td><?=e((string)$callbackItem['year'])?> · WW<?=str_pad((string)$callbackItem['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e($callbackItem['remarks'])?><?php if ($callbackItem['qa_comment'] !== ''): ?><br><small>QA: <?=e($callbackItem['qa_comment'])?></small><?php endif; ?></td><td><span class="badge status-warning"><?=!empty($callbackItem['is_returned_pm'])?'Return for Correction':'Callback'?></span><br><small><?=($callbackItem['qa_status']==='returned')?'Action Required':'Pending QA Re-Approval'?></small></td><td>
  <?php if ($callbackItem['qa_status']==='returned'): ?>
   <?php if ($canSubmitPm): ?><button type="button" onclick='openCompletion(<?= (int)$callbackItem['equipment_id'] ?>,<?= (int)$callbackItem['week'] ?>,<?= json_encode($callbackItem['frequency'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['name'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= json_encode($callbackItem['code'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>,<?= !empty($callbackItem['is_returned_pm']) ? "''" : json_encode($callbackItem['key'],JSON_HEX_APOS|JSON_HEX_QUOT) ?>)'>Mark Complete</button><?php else: ?><button class="btn secondary" disabled>Maintenance completion required</button><?php endif; ?>
- <?php else: ?><button class="btn secondary" disabled>Awaiting QA</button><?php endif; ?>
+ <?php else: ?><button class="btn secondary" disabled>Pending QA Re-Approval</button><?php endif; ?>
  </td></tr>
  <?php endforeach; ?>
  </tbody></table></div>
