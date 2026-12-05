@@ -32,6 +32,16 @@ if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 const APP_YEAR = 2026;
+const PROCEDURE_MAX_BYTES = 10 * 1024 * 1024;
+const PM_CALENDAR_YEARS = [2026, 2027];
+const IMPORTED_CALENDAR_REVISION = 'dec-2026-and-2027-workbook-v1';
+const DEFAULT_QA_RULES = ['upcoming'=>false, 'due_today'=>true, 'overdue'=>true, 'callback'=>false];
+const QA_RULE_LABELS = [
+    'upcoming'=>'Upcoming PM (not yet due)',
+    'due_today'=>'PM due today',
+    'overdue'=>'Overdue PM',
+    'callback'=>'PM callback',
+];
 const SOURCE_REVISION = '2026-09-02-with-due-dates';
 const SCHEDULE_REFERENCE_REVISION = '2026-10-21-excel-revision-2-full-frequency';
 const RCD_FREQUENCY_REVISION = '2026-10-22-qh-only';
@@ -462,7 +472,7 @@ function dueOccurrenceForWorkWeek(string $anchorDate, string $frequency, int $ye
 }
 
 function scheduleFromEnrollmentDate(string $enrollmentDate, array $frequencies, int $year): array {
-    $schedule=array_fill(0,52,''); $dueDates=array_fill(0,52,'');
+    $weeks=calendarWeekCount($year); $schedule=array_fill(0,$weeks,''); $dueDates=array_fill(0,$weeks,'');
     // Fixed intervals prevent Monthly PM from extending beyond 28 days.
     $intervals=['W'=>1,'M'=>4,'Q'=>12,'H'=>26,'A'=>52];
     $firstOffsets=['W'=>0,'M'=>4,'Q'=>12,'H'=>26,'A'=>51];
@@ -470,12 +480,12 @@ function scheduleFromEnrollmentDate(string $enrollmentDate, array $frequencies, 
     $start=(new DateTimeImmutable($enrollmentDate))->setTime(0,0);
     foreach ($frequencies as $frequency) {
         if (!isset($intervals[$frequency])) continue;
-        for ($offset=$firstOffsets[$frequency];$offset<52;$offset+=$intervals[$frequency]) {
+        for ($offset=$firstOffsets[$frequency];$offset<$weeks;$offset+=$intervals[$frequency]) {
             // Keep the recurrence anchored to its original cycle. Saturday
             // remains valid; Sunday advances to Saturday without causing drift.
             $cycleDate=$start->modify('+'.$offset.' weeks');
             $dueDate=advanceToPreviousScheduleDay($cycleDate); $isoYear=(int)$dueDate->format('o'); $week=(int)$dueDate->format('W');
-            if ($isoYear!==$year || $week<1 || $week>52) continue;
+            if ($isoYear!==$year || $week<1 || $week>$weeks) continue;
             $current=$schedule[$week-1];
             if ($current==='' || $priority[$frequency]>$priority[$current]) { $schedule[$week-1]=$frequency; $dueDates[$week-1]=$dueDate->format('Y-m-d'); }
         }
@@ -547,10 +557,11 @@ function sendBrevoTransactionalEmail(string $recipient, string $recipientName, s
 
 function sendDueEmailNotifications(array &$data, bool $force=false): array {
     $today=date('Y-m-d');
-    $year=(int)($data['year']??date('Y'));
+    $todayDate=new DateTimeImmutable($today);
+    $currentIsoYear=(int)date('o');
     $completed=[];
     foreach (($data['logs']??[]) as $log) {
-        if ((int)($log['year']??0)===$year) $completed[(int)($log['equipment_id']??0).'-'.(int)($log['week']??0)]=true;
+        $completed[(int)($log['year']??0).'|'.(int)($log['equipment_id']??0).'|'.(int)($log['week']??0)]=true;
     }
 
     // Three independent reminder stages. Each task/recipient/stage has its own
@@ -559,29 +570,30 @@ function sendDueEmailNotifications(array &$data, bool $force=false): array {
     $pending=[];
     if (!isset($data['email_delivery']) || !is_array($data['email_delivery'])) $data['email_delivery']=[];
 
-    foreach (($data['equipment']??[]) as $eq) {
-        $equipmentId=(int)($eq['id']??0);
-        for ($week=1;$week<=52;$week++) {
-            $frequency=(string)($eq['schedule'][$week-1]??'');
-            $dueDate=(string)($eq['due_dates'][$week-1]??'');
-            if (($eq['schedule_mode']??'')!=='enrollment_combined' && ($frequency==='' || $dueDate==='')) {
-                $frequency=(string)($eq['planned_frequency']??'');
-                $dueDate=dueOccurrenceForWorkWeek((string)($eq['planned_due_date']??''),$frequency,$year,$week)??'';
+    // A reminder 7 days ahead can fall in the next ISO year, so scan this year and the next.
+    foreach ([$currentIsoYear,$currentIsoYear+1] as $year) {
+        if (!in_array($year,PM_CALENDAR_YEARS,true)) continue;
+        $weeks=calendarWeekCount($year);
+        foreach (($data['equipment']??[]) as $eq) {
+            $equipmentId=(int)($eq['id']??0);
+            $yearEquipment=calendarEquipment($eq,$year);
+            for ($week=1;$week<=$weeks;$week++) {
+                [$frequency,$dueDate]=pmScheduleOccurrence($yearEquipment,$year,$week);
+                if ($frequency==='' || $dueDate==='' || !preg_match('/^\d{4}-\d{2}-\d{2}$/',$dueDate)) continue;
+                if (isset($completed[$year.'|'.$equipmentId.'|'.$week])) continue;
+                $daysRemaining=(int)$todayDate->diff(new DateTimeImmutable($dueDate))->format('%r%a');
+                if (!array_key_exists($daysRemaining,$stages)) continue;
+                $stage=$daysRemaining;
+                $taskKey=$year.'|'.$equipmentId.'|'.$dueDate.'|'.$stage;
+                $pending[$stage][$taskKey]=[
+                    'equipment_id'=>$equipmentId,
+                    'week'=>$week,
+                    'code'=>(string)($eq['code']??''),
+                    'name'=>(string)($eq['name']??''),
+                    'due_date'=>$dueDate,
+                    'frequency'=>frequencyName($frequency),
+                ];
             }
-            if ($frequency==='' || $dueDate==='' || isset($completed[$equipmentId.'-'.$week])) continue;
-            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/',$dueDate)) continue;
-            $daysRemaining=(int)(new DateTimeImmutable($today))->diff(new DateTimeImmutable($dueDate))->format('%r%a');
-            if (!array_key_exists($daysRemaining,$stages)) continue;
-            $stage=$daysRemaining;
-            $taskKey=$equipmentId.'|'.$dueDate.'|'.$stage;
-            $pending[$stage][$taskKey]=[
-                'equipment_id'=>$equipmentId,
-                'week'=>$week,
-                'code'=>(string)($eq['code']??''),
-                'name'=>(string)($eq['name']??''),
-                'due_date'=>$dueDate,
-                'frequency'=>frequencyName($frequency),
-            ];
         }
     }
 
@@ -625,6 +637,7 @@ function sendDueEmailNotifications(array &$data, bool $force=false): array {
     return ['sent'=>$sent,'failed'=>$failed,'due'=>$dueCount];
 }
 
+
 /** Send a standalone Brevo API test message to the currently logged-in administrator. */
 function sendBrevoTestEmail(string $recipient, string $recipientName='Administrator'): array {
     $message="This is a test email from the PM Scheduling System.\n\nIf you received this message, the Brevo API configuration is working.\n\nSent: ".date('d/m/Y H:i:s').' IST';
@@ -632,6 +645,7 @@ function sendBrevoTestEmail(string $recipient, string $recipientName='Administra
     if (!$result['ok']) error_log('PM Brevo API test failed: '.$result['message']);
     return $result;
 }
+
 
 function auxInformationHeaders(): array {
     return ['Machine ID','Machine Name','Associated Process','Serial No','Category','Station','Location','Model Number','Manufacturing Date'];
@@ -704,6 +718,304 @@ function initialData(): array {
 
 function equipmentKey(string $name): string {
     return strtolower((string)preg_replace('/[^a-z0-9]+/i','',$name));
+}
+
+function importedPmCalendar(): array {
+    // Source: PM_Calendar_Dec_2026_and_2027(1).xlsx, dated calendar sheets.
+    // Each entry is ISO work week => [due date, frequency].
+    return [
+        2026 => [
+            'WMN-001' => [49=>['2026-12-04','W'], 50=>['2026-12-11','W'], 51=>['2026-12-18','W'], 52=>['2026-12-25','H'], 53=>['2027-01-01','W']],
+            'WSD-001' => [49=>['2026-12-05','W'], 50=>['2026-12-12','W'], 51=>['2026-12-19','W'], 52=>['2026-12-26','A'], 53=>['2027-01-02','W']],
+            'RCD-001' => [],
+            'UVL-001' => [],
+            'WRD-001' => [52=>['2026-12-25','M']],
+            'DBA-001' => [49=>['2026-11-30','M'], 50=>['2026-12-07','M'], 51=>['2026-12-14','W'], 52=>['2026-12-21','W'], 53=>['2026-12-28','W']],
+            'DBA-002' => [49=>['2026-11-30','W'], 50=>['2026-12-07','M'], 51=>['2026-12-14','W'], 52=>['2026-12-21','W'], 53=>['2026-12-28','W']],
+            'DBA-003' => [49=>['2026-12-01','W'], 50=>['2026-12-08','W'], 51=>['2026-12-15','M'], 52=>['2026-12-22','W'], 53=>['2026-12-29','W']],
+            'DBA-004' => [49=>['2026-12-01','W'], 50=>['2026-12-08','W'], 51=>['2026-12-15','W'], 52=>['2026-12-22','M'], 53=>['2026-12-29','W']],
+            'DBA-005' => [49=>['2026-12-01','W'], 50=>['2026-12-08','W'], 51=>['2026-12-15','W'], 52=>['2026-12-22','M'], 53=>['2026-12-29','W']],
+            'ROA-001' => [49=>['2026-12-01','W'], 50=>['2026-12-08','W'], 51=>['2026-12-15','W'], 52=>['2026-12-22','M'], 53=>['2026-12-29','W']],
+            'OVB-001' => [52=>['2026-12-23','M']],
+            'PLV-001' => [49=>['2026-12-02','W'], 50=>['2026-12-09','W'], 51=>['2026-12-16','W'], 52=>['2026-12-23','M'], 53=>['2026-12-30','W']],
+            'FCG-001' => [49=>['2026-11-30','W'], 50=>['2026-12-07','W'], 51=>['2026-12-14','W'], 52=>['2026-12-21','M'], 53=>['2026-12-28','W']],
+            'WBAK-001' => [49=>['2026-12-03','W'], 50=>['2026-12-10','W'], 51=>['2026-12-17','W'], 52=>['2026-12-24','M'], 53=>['2026-12-31','W']],
+            'WBK-001' => [49=>['2026-12-04','W'], 50=>['2026-12-11','W'], 51=>['2026-12-18','W'], 52=>['2026-12-25','M'], 53=>['2027-01-01','W']],
+        ],
+        2027 => [
+            'WMN-001' => [
+                1=>['2027-01-08','W'], 2=>['2027-01-15','W'], 3=>['2027-01-22','W'], 4=>['2027-01-29','M'], 5=>['2027-02-05','W'], 6=>['2027-02-12','W'], 7=>['2027-02-19','W'], 8=>['2027-02-26','M'],
+                9=>['2027-03-05','W'], 10=>['2027-03-12','W'], 11=>['2027-03-19','W'], 12=>['2027-03-26','M'], 13=>['2027-04-02','W'], 14=>['2027-04-09','W'], 15=>['2027-04-16','W'], 16=>['2027-04-23','M'],
+                17=>['2027-04-30','W'], 18=>['2027-05-07','W'], 19=>['2027-05-14','W'], 20=>['2027-05-21','M'], 21=>['2027-05-28','W'], 22=>['2027-06-04','W'], 23=>['2027-06-11','W'], 24=>['2027-06-18','W'],
+                25=>['2027-06-25','H'], 26=>['2027-07-02','W'], 27=>['2027-07-09','W'], 28=>['2027-07-16','W'], 29=>['2027-07-23','M'], 30=>['2027-07-30','W'], 31=>['2027-08-06','W'], 32=>['2027-08-13','W'],
+                33=>['2027-08-20','W'], 34=>['2027-08-27','M'], 35=>['2027-09-03','W'], 36=>['2027-09-10','W'], 37=>['2027-09-17','W'], 38=>['2027-09-24','M'], 39=>['2027-10-01','W'], 40=>['2027-10-08','W'],
+                41=>['2027-10-15','W'], 42=>['2027-10-22','M'], 43=>['2027-10-29','W'], 44=>['2027-11-05','W'], 45=>['2027-11-12','W'], 46=>['2027-11-19','W'], 47=>['2027-11-26','M'], 48=>['2027-12-03','W'],
+                49=>['2027-12-10','W'], 50=>['2027-12-17','W'], 51=>['2027-12-24','H'], 52=>['2027-12-31','W'],
+            ],
+            'WSD-001' => [
+                1=>['2027-01-09','W'], 2=>['2027-01-16','W'], 3=>['2027-01-23','W'], 4=>['2027-01-30','M'], 5=>['2027-02-06','W'], 6=>['2027-02-13','W'], 7=>['2027-02-20','W'], 8=>['2027-02-27','M'],
+                9=>['2027-03-06','W'], 10=>['2027-03-13','W'], 11=>['2027-03-20','W'], 12=>['2027-03-27','M'], 13=>['2027-04-03','W'], 14=>['2027-04-10','W'], 15=>['2027-04-17','W'], 16=>['2027-04-24','M'],
+                17=>['2027-05-01','W'], 18=>['2027-05-08','W'], 19=>['2027-05-15','W'], 20=>['2027-05-22','M'], 21=>['2027-05-29','W'], 22=>['2027-06-05','W'], 23=>['2027-06-12','W'], 24=>['2027-06-19','W'],
+                25=>['2027-06-26','H'], 26=>['2027-07-03','W'], 27=>['2027-07-10','W'], 28=>['2027-07-17','W'], 29=>['2027-07-24','M'], 30=>['2027-07-31','W'], 31=>['2027-08-07','W'], 32=>['2027-08-14','W'],
+                33=>['2027-08-21','W'], 34=>['2027-08-28','M'], 35=>['2027-09-04','W'], 36=>['2027-09-11','W'], 37=>['2027-09-18','W'], 38=>['2027-09-25','M'], 39=>['2027-10-02','W'], 40=>['2027-10-09','W'],
+                41=>['2027-10-16','W'], 42=>['2027-10-23','Q'], 43=>['2027-10-30','W'], 44=>['2027-11-06','W'], 45=>['2027-11-13','W'], 46=>['2027-11-20','W'], 47=>['2027-11-27','M'], 48=>['2027-12-04','W'],
+                49=>['2027-12-11','W'], 50=>['2027-12-18','W'], 51=>['2027-12-25','A'], 52=>['2028-01-01','W'],
+            ],
+            'RCD-001' => [
+                12=>['2027-03-25','Q'], 25=>['2027-06-24','H'], 38=>['2027-09-23','Q'], 51=>['2027-12-23','H'],
+            ],
+            'UVL-001' => [
+                12=>['2027-03-25','Q'], 25=>['2027-06-24','Q'], 38=>['2027-09-23','Q'], 51=>['2027-12-23','Q'],
+            ],
+            'WRD-001' => [
+                4=>['2027-01-29','M'], 8=>['2027-02-26','M'], 12=>['2027-03-26','Q'], 16=>['2027-04-23','M'], 20=>['2027-05-21','M'], 25=>['2027-06-25','H'], 29=>['2027-07-23','M'], 34=>['2027-08-27','M'],
+                38=>['2027-09-24','Q'], 42=>['2027-10-22','M'], 47=>['2027-11-26','M'], 51=>['2027-12-24','A'],
+            ],
+            'DBA-001' => [
+                1=>['2027-01-04','M'], 2=>['2027-01-11','W'], 3=>['2027-01-18','W'], 4=>['2027-01-25','W'], 5=>['2027-02-01','M'], 6=>['2027-02-08','W'], 7=>['2027-02-15','W'], 8=>['2027-02-22','W'],
+                9=>['2027-03-01','M'], 10=>['2027-03-08','W'], 11=>['2027-03-15','W'], 12=>['2027-03-22','W'], 13=>['2027-03-29','M'], 14=>['2027-04-05','W'], 15=>['2027-04-12','W'], 16=>['2027-04-19','W'],
+                17=>['2027-04-26','M'], 18=>['2027-05-03','W'], 19=>['2027-05-10','W'], 20=>['2027-05-17','W'], 21=>['2027-05-24','W'], 22=>['2027-05-31','H'], 23=>['2027-06-07','W'], 24=>['2027-06-14','W'],
+                25=>['2027-06-21','W'], 26=>['2027-06-28','M'], 27=>['2027-07-05','W'], 28=>['2027-07-12','W'], 29=>['2027-07-19','W'], 30=>['2027-07-26','W'], 31=>['2027-08-02','M'], 32=>['2027-08-09','W'],
+                33=>['2027-08-16','W'], 34=>['2027-08-23','W'], 35=>['2027-08-30','M'], 36=>['2027-09-06','W'], 37=>['2027-09-13','W'], 38=>['2027-09-20','W'], 39=>['2027-09-27','M'], 40=>['2027-10-04','W'],
+                41=>['2027-10-11','W'], 42=>['2027-10-18','W'], 43=>['2027-10-25','W'], 44=>['2027-11-01','M'], 45=>['2027-11-08','W'], 46=>['2027-11-15','W'], 47=>['2027-11-22','W'], 48=>['2027-11-29','H'],
+                49=>['2027-12-06','W'], 50=>['2027-12-13','W'], 51=>['2027-12-20','W'], 52=>['2027-12-27','W'],
+            ],
+            'DBA-002' => [
+                1=>['2027-01-04','W'], 2=>['2027-01-11','M'], 3=>['2027-01-18','W'], 4=>['2027-01-25','W'], 5=>['2027-02-01','W'], 6=>['2027-02-08','M'], 7=>['2027-02-15','W'], 8=>['2027-02-22','W'],
+                9=>['2027-03-01','W'], 10=>['2027-03-08','M'], 11=>['2027-03-15','W'], 12=>['2027-03-22','W'], 13=>['2027-03-29','W'], 14=>['2027-04-05','M'], 15=>['2027-04-12','W'], 16=>['2027-04-19','W'],
+                17=>['2027-04-26','W'], 18=>['2027-05-03','M'], 19=>['2027-05-10','W'], 20=>['2027-05-17','W'], 21=>['2027-05-24','W'], 22=>['2027-05-31','W'], 23=>['2027-06-07','H'], 24=>['2027-06-14','W'],
+                25=>['2027-06-21','W'], 26=>['2027-06-28','W'], 27=>['2027-07-05','M'], 28=>['2027-07-12','W'], 29=>['2027-07-19','W'], 30=>['2027-07-26','W'], 31=>['2027-08-02','W'], 32=>['2027-08-09','M'],
+                33=>['2027-08-16','W'], 34=>['2027-08-23','W'], 35=>['2027-08-30','W'], 36=>['2027-09-06','M'], 37=>['2027-09-13','W'], 38=>['2027-09-20','W'], 39=>['2027-09-27','W'], 40=>['2027-10-04','M'],
+                41=>['2027-10-11','W'], 42=>['2027-10-18','W'], 43=>['2027-10-25','W'], 44=>['2027-11-01','W'], 45=>['2027-11-08','M'], 46=>['2027-11-15','W'], 47=>['2027-11-22','W'], 48=>['2027-11-29','W'],
+                49=>['2027-12-06','H'], 50=>['2027-12-13','W'], 51=>['2027-12-20','W'], 52=>['2027-12-27','W'],
+            ],
+            'DBA-003' => [
+                1=>['2027-01-05','W'], 2=>['2027-01-12','W'], 3=>['2027-01-19','M'], 4=>['2027-01-26','W'], 5=>['2027-02-02','W'], 6=>['2027-02-09','W'], 7=>['2027-02-16','M'], 8=>['2027-02-23','W'],
+                9=>['2027-03-02','W'], 10=>['2027-03-09','W'], 11=>['2027-03-16','M'], 12=>['2027-03-23','W'], 13=>['2027-03-30','W'], 14=>['2027-04-06','W'], 15=>['2027-04-13','M'], 16=>['2027-04-20','W'],
+                17=>['2027-04-27','W'], 18=>['2027-05-04','W'], 19=>['2027-05-11','M'], 20=>['2027-05-18','W'], 21=>['2027-05-25','W'], 22=>['2027-06-01','W'], 23=>['2027-06-08','W'], 24=>['2027-06-15','H'],
+                25=>['2027-06-22','W'], 26=>['2027-06-29','W'], 27=>['2027-07-06','W'], 28=>['2027-07-13','M'], 29=>['2027-07-20','W'], 30=>['2027-07-27','W'], 31=>['2027-08-03','W'], 32=>['2027-08-10','W'],
+                33=>['2027-08-17','M'], 34=>['2027-08-24','W'], 35=>['2027-08-31','W'], 36=>['2027-09-07','W'], 37=>['2027-09-14','M'], 38=>['2027-09-21','W'], 39=>['2027-09-28','W'], 40=>['2027-10-05','W'],
+                41=>['2027-10-12','M'], 42=>['2027-10-19','W'], 43=>['2027-10-26','W'], 44=>['2027-11-02','W'], 45=>['2027-11-09','W'], 46=>['2027-11-16','M'], 47=>['2027-11-23','W'], 48=>['2027-11-30','W'],
+                49=>['2027-12-07','W'], 50=>['2027-12-14','H'], 51=>['2027-12-21','W'], 52=>['2027-12-28','W'],
+            ],
+            'DBA-004' => [
+                1=>['2027-01-05','W'], 2=>['2027-01-12','W'], 3=>['2027-01-19','W'], 4=>['2027-01-26','M'], 5=>['2027-02-02','W'], 6=>['2027-02-09','W'], 7=>['2027-02-16','W'], 8=>['2027-02-23','M'],
+                9=>['2027-03-02','W'], 10=>['2027-03-09','W'], 11=>['2027-03-16','W'], 12=>['2027-03-23','M'], 13=>['2027-03-30','W'], 14=>['2027-04-06','W'], 15=>['2027-04-13','W'], 16=>['2027-04-20','M'],
+                17=>['2027-04-27','W'], 18=>['2027-05-04','W'], 19=>['2027-05-11','W'], 20=>['2027-05-18','M'], 21=>['2027-05-25','W'], 22=>['2027-06-01','W'], 23=>['2027-06-08','W'], 24=>['2027-06-15','W'],
+                25=>['2027-06-22','H'], 26=>['2027-06-29','W'], 27=>['2027-07-06','W'], 28=>['2027-07-13','W'], 29=>['2027-07-20','M'], 30=>['2027-07-27','W'], 31=>['2027-08-03','W'], 32=>['2027-08-10','W'],
+                33=>['2027-08-17','W'], 34=>['2027-08-24','M'], 35=>['2027-08-31','W'], 36=>['2027-09-07','W'], 37=>['2027-09-14','W'], 38=>['2027-09-21','M'], 39=>['2027-09-28','W'], 40=>['2027-10-05','W'],
+                41=>['2027-10-12','W'], 42=>['2027-10-19','M'], 43=>['2027-10-26','W'], 44=>['2027-11-02','W'], 45=>['2027-11-09','W'], 46=>['2027-11-16','W'], 47=>['2027-11-23','M'], 48=>['2027-11-30','W'],
+                49=>['2027-12-07','W'], 50=>['2027-12-14','W'], 51=>['2027-12-21','H'], 52=>['2027-12-28','W'],
+            ],
+            'DBA-005' => [
+                1=>['2027-01-05','W'], 2=>['2027-01-12','W'], 3=>['2027-01-19','W'], 4=>['2027-01-26','M'], 5=>['2027-02-02','W'], 6=>['2027-02-09','W'], 7=>['2027-02-16','W'], 8=>['2027-02-23','M'],
+                9=>['2027-03-02','W'], 10=>['2027-03-09','W'], 11=>['2027-03-16','W'], 12=>['2027-03-23','M'], 13=>['2027-03-30','W'], 14=>['2027-04-06','W'], 15=>['2027-04-13','W'], 16=>['2027-04-20','M'],
+                17=>['2027-04-27','W'], 18=>['2027-05-04','W'], 19=>['2027-05-11','W'], 20=>['2027-05-18','M'], 21=>['2027-05-25','W'], 22=>['2027-06-01','W'], 23=>['2027-06-08','W'], 24=>['2027-06-15','W'],
+                25=>['2027-06-22','H'], 26=>['2027-06-29','W'], 27=>['2027-07-06','W'], 28=>['2027-07-13','W'], 29=>['2027-07-20','M'], 30=>['2027-07-27','W'], 31=>['2027-08-03','W'], 32=>['2027-08-10','W'],
+                33=>['2027-08-17','W'], 34=>['2027-08-24','M'], 35=>['2027-08-31','W'], 36=>['2027-09-07','W'], 37=>['2027-09-14','W'], 38=>['2027-09-21','M'], 39=>['2027-09-28','W'], 40=>['2027-10-05','W'],
+                41=>['2027-10-12','W'], 42=>['2027-10-19','M'], 43=>['2027-10-26','W'], 44=>['2027-11-02','W'], 45=>['2027-11-09','W'], 46=>['2027-11-16','W'], 47=>['2027-11-23','M'], 48=>['2027-11-30','W'],
+                49=>['2027-12-07','W'], 50=>['2027-12-14','W'], 51=>['2027-12-21','H'], 52=>['2027-12-28','W'],
+            ],
+            'ROA-001' => [
+                1=>['2027-01-05','W'], 2=>['2027-01-12','W'], 3=>['2027-01-19','W'], 4=>['2027-01-26','M'], 5=>['2027-02-02','W'], 6=>['2027-02-09','W'], 7=>['2027-02-16','W'], 8=>['2027-02-23','M'],
+                9=>['2027-03-02','W'], 10=>['2027-03-09','W'], 11=>['2027-03-16','W'], 12=>['2027-03-23','Q'], 13=>['2027-03-30','W'], 14=>['2027-04-06','W'], 15=>['2027-04-13','W'], 16=>['2027-04-20','M'],
+                17=>['2027-04-27','W'], 18=>['2027-05-04','W'], 19=>['2027-05-11','W'], 20=>['2027-05-18','M'], 21=>['2027-05-25','W'], 22=>['2027-06-01','W'], 23=>['2027-06-08','W'], 24=>['2027-06-15','W'],
+                25=>['2027-06-22','H'], 26=>['2027-06-29','W'], 27=>['2027-07-06','W'], 28=>['2027-07-13','W'], 29=>['2027-07-20','M'], 30=>['2027-07-27','W'], 31=>['2027-08-03','W'], 32=>['2027-08-10','W'],
+                33=>['2027-08-17','W'], 34=>['2027-08-24','M'], 35=>['2027-08-31','W'], 36=>['2027-09-07','W'], 37=>['2027-09-14','W'], 38=>['2027-09-21','Q'], 39=>['2027-09-28','W'], 40=>['2027-10-05','W'],
+                41=>['2027-10-12','W'], 42=>['2027-10-19','M'], 43=>['2027-10-26','W'], 44=>['2027-11-02','W'], 45=>['2027-11-09','W'], 46=>['2027-11-16','W'], 47=>['2027-11-23','M'], 48=>['2027-11-30','W'],
+                49=>['2027-12-07','W'], 50=>['2027-12-14','W'], 51=>['2027-12-21','A'], 52=>['2027-12-28','W'],
+            ],
+            'OVB-001' => [
+                4=>['2027-01-27','M'], 8=>['2027-02-24','M'], 12=>['2027-03-24','M'], 16=>['2027-04-21','M'], 20=>['2027-05-19','M'], 25=>['2027-06-23','H'], 29=>['2027-07-21','M'], 34=>['2027-08-25','M'],
+                38=>['2027-09-22','M'], 42=>['2027-10-20','M'], 47=>['2027-11-24','M'], 51=>['2027-12-22','H'],
+            ],
+            'PLV-001' => [
+                1=>['2027-01-06','W'], 2=>['2027-01-13','W'], 3=>['2027-01-20','W'], 4=>['2027-01-27','M'], 5=>['2027-02-03','W'], 6=>['2027-02-10','W'], 7=>['2027-02-17','W'], 8=>['2027-02-24','M'],
+                9=>['2027-03-03','W'], 10=>['2027-03-10','W'], 11=>['2027-03-17','W'], 12=>['2027-03-24','M'], 13=>['2027-03-31','W'], 14=>['2027-04-07','W'], 15=>['2027-04-14','W'], 16=>['2027-04-21','M'],
+                17=>['2027-04-28','W'], 18=>['2027-05-05','W'], 19=>['2027-05-12','W'], 20=>['2027-05-19','M'], 21=>['2027-05-26','W'], 22=>['2027-06-02','W'], 23=>['2027-06-09','W'], 24=>['2027-06-16','W'],
+                25=>['2027-06-23','H'], 26=>['2027-06-30','W'], 27=>['2027-07-07','W'], 28=>['2027-07-14','W'], 29=>['2027-07-21','M'], 30=>['2027-07-28','W'], 31=>['2027-08-04','W'], 32=>['2027-08-11','W'],
+                33=>['2027-08-18','W'], 34=>['2027-08-25','M'], 35=>['2027-09-01','W'], 36=>['2027-09-08','W'], 37=>['2027-09-15','W'], 38=>['2027-09-22','M'], 39=>['2027-09-29','W'], 40=>['2027-10-06','W'],
+                41=>['2027-10-13','W'], 42=>['2027-10-20','M'], 43=>['2027-10-27','W'], 44=>['2027-11-03','W'], 45=>['2027-11-10','W'], 46=>['2027-11-17','W'], 47=>['2027-11-24','M'], 48=>['2027-12-01','W'],
+                49=>['2027-12-08','W'], 50=>['2027-12-15','W'], 51=>['2027-12-22','H'], 52=>['2027-12-29','W'],
+            ],
+            'FCG-001' => [
+                1=>['2027-01-04','W'], 2=>['2027-01-11','W'], 3=>['2027-01-18','W'], 4=>['2027-01-25','M'], 5=>['2027-02-01','W'], 6=>['2027-02-08','W'], 7=>['2027-02-15','W'], 8=>['2027-02-22','M'],
+                9=>['2027-03-01','W'], 10=>['2027-03-08','W'], 11=>['2027-03-15','W'], 12=>['2027-03-22','Q'], 13=>['2027-03-29','W'], 14=>['2027-04-05','W'], 15=>['2027-04-12','W'], 16=>['2027-04-19','M'],
+                17=>['2027-04-26','W'], 18=>['2027-05-03','W'], 19=>['2027-05-10','W'], 20=>['2027-05-17','M'], 21=>['2027-05-24','W'], 22=>['2027-05-31','W'], 23=>['2027-06-07','W'], 24=>['2027-06-14','W'],
+                25=>['2027-06-21','H'], 26=>['2027-06-28','W'], 27=>['2027-07-05','W'], 28=>['2027-07-12','W'], 29=>['2027-07-19','M'], 30=>['2027-07-26','W'], 31=>['2027-08-02','W'], 32=>['2027-08-09','W'],
+                33=>['2027-08-16','W'], 34=>['2027-08-23','M'], 35=>['2027-08-30','W'], 36=>['2027-09-06','W'], 37=>['2027-09-13','W'], 38=>['2027-09-20','Q'], 39=>['2027-09-27','W'], 40=>['2027-10-04','W'],
+                41=>['2027-10-11','W'], 42=>['2027-10-18','M'], 43=>['2027-10-25','W'], 44=>['2027-11-01','W'], 45=>['2027-11-08','W'], 46=>['2027-11-15','W'], 47=>['2027-11-22','M'], 48=>['2027-11-29','W'],
+                49=>['2027-12-06','W'], 50=>['2027-12-13','W'], 51=>['2027-12-20','A'], 52=>['2027-12-27','W'],
+            ],
+            'WBAK-001' => [
+                1=>['2027-01-07','W'], 2=>['2027-01-14','W'], 3=>['2027-01-21','W'], 4=>['2027-01-28','M'], 5=>['2027-02-04','W'], 6=>['2027-02-11','W'], 7=>['2027-02-18','W'], 8=>['2027-02-25','M'],
+                9=>['2027-03-04','W'], 10=>['2027-03-11','W'], 11=>['2027-03-18','W'], 12=>['2027-03-25','Q'], 13=>['2027-04-01','W'], 14=>['2027-04-08','W'], 15=>['2027-04-15','W'], 16=>['2027-04-22','M'],
+                17=>['2027-04-29','W'], 18=>['2027-05-06','W'], 19=>['2027-05-13','W'], 20=>['2027-05-20','M'], 21=>['2027-05-27','W'], 22=>['2027-06-03','W'], 23=>['2027-06-10','W'], 24=>['2027-06-17','W'],
+                25=>['2027-06-24','H'], 26=>['2027-07-01','W'], 27=>['2027-07-08','W'], 28=>['2027-07-15','W'], 29=>['2027-07-22','M'], 30=>['2027-07-29','W'], 31=>['2027-08-05','W'], 32=>['2027-08-12','W'],
+                33=>['2027-08-19','W'], 34=>['2027-08-26','M'], 35=>['2027-09-02','W'], 36=>['2027-09-09','W'], 37=>['2027-09-16','W'], 38=>['2027-09-23','Q'], 39=>['2027-09-30','W'], 40=>['2027-10-07','W'],
+                41=>['2027-10-14','W'], 42=>['2027-10-21','M'], 43=>['2027-10-28','W'], 44=>['2027-11-04','W'], 45=>['2027-11-11','W'], 46=>['2027-11-18','W'], 47=>['2027-11-25','M'], 48=>['2027-12-02','W'],
+                49=>['2027-12-09','W'], 50=>['2027-12-16','W'], 51=>['2027-12-23','A'], 52=>['2027-12-30','W'],
+            ],
+            'WBK-001' => [
+                1=>['2027-01-08','W'], 2=>['2027-01-15','W'], 3=>['2027-01-22','W'], 4=>['2027-01-29','M'], 5=>['2027-02-05','W'], 6=>['2027-02-12','W'], 7=>['2027-02-19','W'], 8=>['2027-02-26','M'],
+                9=>['2027-03-05','W'], 10=>['2027-03-12','W'], 11=>['2027-03-19','W'], 12=>['2027-03-26','Q'], 13=>['2027-04-02','W'], 14=>['2027-04-09','W'], 15=>['2027-04-16','W'], 16=>['2027-04-23','M'],
+                17=>['2027-04-30','W'], 18=>['2027-05-07','W'], 19=>['2027-05-14','W'], 20=>['2027-05-21','M'], 21=>['2027-05-28','W'], 22=>['2027-06-04','W'], 23=>['2027-06-11','W'], 24=>['2027-06-18','W'],
+                25=>['2027-06-25','H'], 26=>['2027-07-02','W'], 27=>['2027-07-09','W'], 28=>['2027-07-16','W'], 29=>['2027-07-23','M'], 30=>['2027-07-30','W'], 31=>['2027-08-06','W'], 32=>['2027-08-13','W'],
+                33=>['2027-08-20','W'], 34=>['2027-08-27','M'], 35=>['2027-09-03','W'], 36=>['2027-09-10','W'], 37=>['2027-09-17','W'], 38=>['2027-09-24','Q'], 39=>['2027-10-01','W'], 40=>['2027-10-08','W'],
+                41=>['2027-10-15','W'], 42=>['2027-10-22','M'], 43=>['2027-10-29','W'], 44=>['2027-11-05','W'], 45=>['2027-11-12','W'], 46=>['2027-11-19','W'], 47=>['2027-11-26','M'], 48=>['2027-12-03','W'],
+                49=>['2027-12-10','W'], 50=>['2027-12-17','W'], 51=>['2027-12-24','A'], 52=>['2027-12-31','W'],
+            ],
+        ],
+    ];
+}
+
+function calendarWeekCount(int $year): int {
+    return (int)(new DateTimeImmutable($year.'-12-28'))->format('W');
+}
+
+function calendarEquipment(array $equipment, int $year): array {
+    $weeks = calendarWeekCount($year);
+    if ($year === APP_YEAR) {
+        $equipment['schedule'] = array_pad($equipment['schedule'] ?? [], $weeks, '');
+        $equipment['due_dates'] = array_pad($equipment['due_dates'] ?? [], $weeks, '');
+        return $equipment;
+    }
+    $plan = $equipment['calendar_by_year'][$year] ?? [];
+    $plan['schedule'] = array_pad($plan['schedule'] ?? [], $weeks, '');
+    $plan['due_dates'] = array_pad($plan['due_dates'] ?? [], $weeks, '');
+    $plan['schedule_mode'] = 'enrollment_combined';
+    $plan += ['enrolled_on'=>'','planned_due_date'=>'','planned_frequency'=>'','planned_frequencies'=>[],'start_week'=>1];
+    return array_replace($equipment, $plan);
+}
+
+function importPmCalendar(array &$data): void {
+    $alreadyImported = ($data['imported_calendar_revision'] ?? '') === IMPORTED_CALENDAR_REVISION;
+    $needsDecemberFix = empty($data['imported_2026_combined_frequencies']);
+    $needs2027Fix = empty($data['imported_2027_combined_frequencies']);
+    if ($alreadyImported && !$needsDecemberFix && !$needs2027Fix) return;
+    $decemberCombinedWeeks = [
+        'WMN-001' => [52],
+        'WSD-001' => [52],
+        'DBA-001' => [49, 50],
+        'DBA-002' => [50],
+        'DBA-003' => [51],
+        'DBA-004' => [52],
+        'DBA-005' => [52],
+        'ROA-001' => [52],
+        'PLV-001' => [52],
+        'FCG-001' => [52],
+        'WBAK-001' => [52],
+        'WBK-001' => [52],
+    ];
+    $combinedWeeks = [
+        'WMN-001' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+        'WSD-001' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+        'DBA-001' => [1, 5, 9, 13, 17, 22, 26, 31, 35, 39, 44, 48],
+        'DBA-002' => [2, 6, 10, 14, 18, 23, 27, 32, 36, 40, 45, 49],
+        'DBA-003' => [3, 7, 11, 15, 19, 24, 28, 33, 37, 41, 46, 50],
+        'DBA-004' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+        'DBA-005' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+        'ROA-001' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+        'PLV-001' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+        'FCG-001' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+        'WBAK-001' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+        'WBK-001' => [4, 8, 12, 16, 20, 25, 29, 34, 38, 42, 47, 51],
+    ];
+    $source = importedPmCalendar();
+    foreach ($data['equipment'] as &$equipment) {
+        $code = normalizedMachineId($equipment['code']);
+        if (!array_key_exists($code, $source[2026])) continue;
+        if ($alreadyImported) {
+            if ($needsDecemberFix) {
+                foreach ($decemberCombinedWeeks[$code] ?? [] as $week) {
+                    if (!empty($equipment['schedule'][$week-1]) || !empty($equipment['due_dates'][$week-1])) continue;
+                    [$equipment['due_dates'][$week-1], $equipment['schedule'][$week-1]] = $source[2026][$code][$week];
+                }
+            }
+            if (!$needs2027Fix || empty($combinedWeeks[$code])) continue;
+            $plan = calendarEquipment($equipment, 2027);
+            foreach ($combinedWeeks[$code] as $week) {
+                if ($plan['schedule'][$week-1] !== '' || $plan['due_dates'][$week-1] !== '') continue;
+                [$plan['due_dates'][$week-1], $plan['schedule'][$week-1]] = $source[2027][$code][$week];
+            }
+            $plan['planned_frequencies'] = array_values(array_unique(array_merge(
+                $plan['planned_frequencies'], array_filter($plan['schedule'])
+            )));
+            $savedPlan = $equipment['calendar_by_year'][2027] ?? [];
+            foreach (['schedule', 'due_dates', 'planned_frequencies'] as $field) {
+                $savedPlan[$field] = $plan[$field];
+            }
+            $equipment['calendar_by_year'][2027] = $savedPlan;
+            continue;
+        }
+        for ($week=49; $week<=calendarWeekCount(2026); $week++) {
+            [$date, $frequency] = $source[2026][$code][$week] ?? ['', ''];
+            $equipment['schedule'][$week-1] = $frequency;
+            $equipment['due_dates'][$week-1] = $date;
+        }
+        $equipment['explicit_calendar_from_week'] = 49;
+        $plan = ['schedule'=>array_fill(0,calendarWeekCount(2027),''),'due_dates'=>array_fill(0,calendarWeekCount(2027),'')];
+        foreach ($source[2027][$code] as $week => [$date, $frequency]) {
+            $plan['schedule'][$week-1] = $frequency;
+            $plan['due_dates'][$week-1] = $date;
+        }
+        $plan['planned_frequencies'] = array_values(array_unique(array_filter($plan['schedule'])));
+        $plan['planned_due_date'] = reset($source[2027][$code])[0] ?? '';
+        $plan['start_week'] = array_key_first($source[2027][$code]) ?? 1;
+        $equipment['calendar_by_year'][2027] = $plan;
+    }
+    unset($equipment);
+    $data['imported_calendar_revision'] = IMPORTED_CALENDAR_REVISION;
+    $data['imported_2026_combined_frequencies'] = true;
+    $data['imported_2027_combined_frequencies'] = true;
+    saveData($data);
+}
+
+function pmScheduleOccurrence(array $eq, int $year, int $week): array {
+    $frequency=(string)($eq['schedule'][$week-1]??'');
+    $dueDate=(string)($eq['due_dates'][$week-1]??'');
+    if ($week < ($eq['explicit_calendar_from_week'] ?? PHP_INT_MAX) && ($eq['schedule_mode']??'')!=='enrollment_combined' && ($frequency==='' || $dueDate==='')) {
+        $recurrenceFrequency=(string)($eq['planned_frequency']??'');
+        $dueDate=dueOccurrenceForWorkWeek((string)($eq['planned_due_date']??''),$recurrenceFrequency,$year,$week)??'';
+        if ($frequency==='') $frequency=$recurrenceFrequency;
+    }
+    return [$frequency, $dueDate];
+}
+
+function qaRequiredForDueDate(array $rules, string $dueDate, string $today): bool {
+    if ($dueDate < $today) return $rules['overdue'];
+    if ($dueDate === $today) return $rules['due_today'];
+    return $rules['upcoming'];
+}
+
+function callbackReviewKey(array $log): string {
+    return 'callback-'.hash('sha256', serialize([
+        $log['year'] ?? null, $log['equipment_id'], $log['week'],
+        $log['created_at'] ?? null, $log['completed_on'] ?? null, $log['user_id'] ?? null,
+    ]));
+}
+
+function applyCallback(array &$log, array $submission, ?array $qaApproval = null): int {
+    $number = count($log['callback_history'] ?? []) + 1;
+    $entry = [
+        'callback_no'=>$number,
+        'updated_at'=>date('c'),
+        'updated_by'=>$submission['technician'],
+        'user_id'=>$submission['user_id'],
+        'action_remarks'=>$submission['remarks'],
+        'previous_checklist'=>$log['checklist'],
+        'previous_overall_remarks'=>(string)($log['remarks'] ?? ''),
+    ];
+    if ($qaApproval !== null) {
+        $entry['qa_approval'] = $qaApproval;
+        $entry['submitted_at'] = $submission['created_at'];
+    }
+    $log['callback_history'][] = $entry;
+    $log['checklist'] = $submission['checklist'];
+    $log['last_callback_action'] = $submission['remarks'];
+    $log['last_callback_at'] = $entry['updated_at'];
+    $log['last_callback_by'] = $submission['technician'];
+    return $number;
 }
 
 function saveData(array $data): void {
@@ -794,6 +1106,41 @@ function loadData(): array {
     return $data;
 }
 
+function procedureEquipmentOptions(array $data): array {
+    $options = [];
+    foreach ($data['aux_information'] ?? [] as $row) {
+        $values = normalizeAuxInformationRow($row['values'] ?? []);
+        if ($values[1] === '' || $values[4] === '' || $values[7] === '') continue;
+        $options[$row['id']] = ['machine'=>$values[1], 'category'=>$values[4], 'model'=>$values[7], 'code'=>$values[0]];
+    }
+    uasort($options, fn($a,$b) => strnatcasecmp($a['machine'].' '.$a['code'], $b['machine'].' '.$b['code']));
+    return $options;
+}
+
+function procedureDirectory(bool $create = false): string {
+    $webRoot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    if ($webRoot === false || $webRoot === '') return '';
+    $configuredPath = getenv('PM_PROCEDURE_DIR');
+    $dataRoot = trim((string)getenv('PM_DATA_DIR'));
+    $directory = $configuredPath ?: ($dataRoot !== '' ? rtrim($dataRoot,'/\\').DIRECTORY_SEPARATOR.'pm_procedures' : dirname($webRoot).DIRECTORY_SEPARATOR.'pm_procedures_'.substr(hash('sha256', __DIR__), 0, 12));
+    if ($create && !is_dir($directory) && !@mkdir($directory, 0700, true)) return '';
+    $resolved = realpath($directory);
+    if ($resolved === false || !is_dir($resolved)) return '';
+    $root = str_replace('\\', '/', $webRoot);
+    $destination = str_replace('\\', '/', $resolved);
+    if (DIRECTORY_SEPARATOR === '\\') {
+        $root = strtolower($root);
+        $destination = strtolower($destination);
+    }
+    return $destination === $root || str_starts_with($destination.'/', rtrim($root,'/').'/') ? '' : $resolved;
+}
+
+function procedureFilePath(string $directory, string $file): string {
+    if ($directory === '' || !preg_match('/^[a-f0-9]{32}\.pdf$/D', $file)) return '';
+    $path = $directory.DIRECTORY_SEPARATOR.$file;
+    return is_link($path) ? '' : $path;
+}
+
 function e(string $value): string { return htmlspecialchars($value, ENT_QUOTES, 'UTF-8'); }
 function weekDate(int $year, int $week): string {
     return (new DateTimeImmutable())->setISODate($year, $week)->format('M d');
@@ -828,7 +1175,6 @@ function saveEnrollmentPhoto(string $field='photo'): array {
     return ['pm_user_photos/'.$filename, ''];
 }
 
-
 // Render runs this file in CLI mode from its daily cron task. It uses the same
 // PostgreSQL state and Brevo API configuration as the web service.
 if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
@@ -842,6 +1188,13 @@ if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
     exit(($cronResult['failed']??0)>0 ? 1 : 0);
 }
 
+// Serialize the JSON read/modify/write cycle (local JSON mode only; PostgreSQL uses revision checks).
+if (!pm_db_enabled()) {
+    $dataLock = fopen(DATA_FILE . '.lock', 'c');
+    if (!$dataLock || !flock($dataLock, LOCK_EX)) {
+        throw new RuntimeException('Cannot lock the PM data for this request.');
+    }
+}
 $data = loadData();
 // Apply the latest approved Excel calendar without replacing users, logs,
 // approvals, photos, checklists, auxiliary information or equipment IDs.
@@ -883,7 +1236,7 @@ foreach ($data['equipment'] as &$existingEquipment) {
     if (!isset($existingEquipment['due_dates']) || !is_array($existingEquipment['due_dates'])) {
         $existingEquipment['due_dates']=array_fill(0,52,'');
     } else {
-        $existingEquipment['due_dates']=array_pad(array_slice($existingEquipment['due_dates'],0,52),52,'');
+        $existingEquipment['due_dates']=array_pad(array_slice($existingEquipment['due_dates'],0,calendarWeekCount(APP_YEAR)),calendarWeekCount(APP_YEAR),'');
     }
     if (($existingEquipment['schedule_mode']??'')==='enrollment_combined' && (int)($existingEquipment['schedule_rule_version']??0)<2) {
         $startDate=(string)($existingEquipment['enrolled_on']??$existingEquipment['planned_due_date']??'');
@@ -1068,6 +1421,43 @@ if ($securityChanged) saveData($data);
 $currentUser=isset($_SESSION['user_id']) ? findUser($data,(int)$_SESSION['user_id']) : null;
 if ($currentUser && ($currentUser['status']??'')!=='approved') { unset($_SESSION['user_id']); $currentUser=null; }
 
+importPmCalendar($data);
+$currentIsoYear = (int)date('o');
+$defaultCalendarYear = $currentIsoYear >= 2027 ? 2027 : 2026;
+$requestedCalendarYear = (int)($_GET['year'] ?? $defaultCalendarYear);
+$calendarYear = in_array($requestedCalendarYear, PM_CALENDAR_YEARS, true) ? $requestedCalendarYear : $defaultCalendarYear;
+$weekCount = calendarWeekCount($calendarYear);
+$scheduleMonth = filter_var($_GET['month'] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1,'max_range'=>12]]) ?: 0;
+$manageScheduleUrl = '?view=manage&year='.$calendarYear.($scheduleMonth ? '&month='.$scheduleMonth : '');
+
+$qaRules = array_replace(DEFAULT_QA_RULES, $data['qa_rules'] ?? []);
+$isQa = ($currentUser['role'] ?? '') === 'qa';
+$canSubmitPm = $currentUser !== null && !$isQa;
+$_SESSION['pm_form_token'] ??= bin2hex(random_bytes(32));
+$pmFormToken = $_SESSION['pm_form_token'];
+
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
+    if (!$currentUser) { http_response_code(403); exit('Approved login required.'); }
+    $id = (string)$_GET['procedure_pdf'];
+    $procedure = $data['procedures'][$id] ?? null;
+    $path = $procedure ? procedureFilePath(procedureDirectory(), $procedure['file']) : '';
+    $stream = $path !== '' ? @fopen($path, 'rb') : false;
+    if (!$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
+    $name = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', $procedure['title']), '-');
+    $name = ($name !== '' ? substr($name, 0, 100) : 'Procedure').'.pdf';
+    $disposition = ($_GET['download'] ?? '') === '1' ? 'attachment' : 'inline';
+    header('Content-Type: application/pdf');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store');
+    header('Content-Disposition: '.$disposition.'; filename="'.$name.'"');
+    flock($dataLock, LOCK_UN);
+    fclose($dataLock);
+    session_write_close();
+    fpassthru($stream);
+    fclose($stream);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $submittedToken = (string)($_POST['_csrf'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
     if ($submittedToken === '' || !hash_equals((string)$_SESSION['csrf_token'], $submittedToken)) {
@@ -1087,7 +1477,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'signup') {
         $name=trim((string)($_POST['full_name']??($_POST['name']??''))); $employeeNo=strtoupper(trim((string)($_POST['employee_no']??''))); $email=strtolower(trim((string)($_POST['email']??''))); $wantsNotifications=$email!=='' && isset($_POST['email_notifications']); $designation=(string)($_POST['designation']??''); $password=(string)($_POST['password']??''); $confirm=(string)($_POST['confirm_password']??'');
         $duplicate=false; foreach ($data['users'] as $user) if (strtoupper((string)$user['employee_no'])===$employeeNo) $duplicate=true;
-        if ($name==='' || $employeeNo==='' || !in_array($designation,['Technician','Operator','Engineer','Administrator'],true)) setFlash('Complete the required enrollment information: Name, Employee No., Designation, and Password.');
+        if ($name==='' || $employeeNo==='' || !in_array($designation,['Technician','Operator','Engineer','QA','Administrator'],true)) setFlash('Complete the required enrollment information: Name, Employee No., Designation, and Password.');
         elseif ($email!=='' && !filter_var($email,FILTER_VALIDATE_EMAIL)) setFlash('Enter a valid email address or leave it blank and add it later from My Profile.');
         elseif ($duplicate) setFlash('That Employee No. is already registered.');
         elseif (strlen($password)<8) setFlash('Password must contain at least 8 characters.');
@@ -1106,8 +1496,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['complete_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
-    $adminActions=['set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','change_admin_password','reset_user_password','send_due_email','send_test_email'];
+    $loginActions=['save_procedure','save_qa_rules','complete_pm','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email'];
+    $adminActions=['save_procedure','save_qa_rules','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','change_admin_password','reset_user_password','send_due_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
         setFlash('Please log in with an approved account to perform this transaction.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
@@ -1115,6 +1505,85 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (in_array($action,$adminActions,true) && ($currentUser['role']??'')!=='admin') {
         if ($action==='set_frequency') { http_response_code(403); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Administrator access required']); exit; }
         setFlash('Administrator access is required for this action.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
+    }
+    if (in_array($action, ['complete_pm', 'callback_pm'], true) && !$canSubmitPm) {
+        http_response_code(403);
+        exit('QA accounts can review submitted PMs and callbacks. Maintenance submits the work.');
+    }
+    if ($action === 'save_procedure') {
+        if (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token'])) {
+            http_response_code(403);
+            exit('Reload the procedure form and try again.');
+        }
+        $id = (string)($_POST['procedure_id'] ?? '');
+        $existing = $data['procedures'][$id] ?? null;
+        $title = trim((string)($_POST['title'] ?? ''));
+        $selection = [];
+        foreach (['model', 'machine', 'category'] as $field) {
+            $selection[$field] = (string)($_POST[$field] ?? '');
+        }
+        $matchingEquipment = array_filter(procedureEquipmentOptions($data),
+            fn($option) => $option['model'] === $selection['model']
+                && $option['machine'] === $selection['machine']
+                && $option['category'] === $selection['category']
+        );
+        $priorAuxId = (int)($existing['aux_id'] ?? 0);
+        $auxId = isset($matchingEquipment[$priorAuxId]) ? $priorAuxId
+            : (count($matchingEquipment) === 1 ? array_key_first($matchingEquipment) : 0);
+        $machineCode = $matchingEquipment[$auxId]['code'] ?? '';
+        $upload = $_FILES['procedure_pdf'] ?? [];
+        $uploadError = $upload['error'] ?? UPLOAD_ERR_NO_FILE;
+        $file = $existing['file'] ?? '';
+        $error = '';
+        $newPath = '';
+        $directory = '';
+        if ($id !== '' && (!$existing || ($existing['edit_token'] ?? '') !== ($_POST['edit_token'] ?? ''))) {
+            $error = 'The procedure has changed. Reopen it before editing.';
+        } elseif ($title === '' || strlen($title) > 180) {
+            $error = 'Enter a procedure title of up to 180 bytes.';
+        } elseif (!$matchingEquipment) {
+            $error = 'Select a valid Model, Machine Name, and Category combination from Equipment / Aux Information.';
+        } elseif ($uploadError === UPLOAD_ERR_NO_FILE && !$existing) {
+            $error = 'Choose a PDF file to enroll the procedure.';
+        } elseif ($uploadError !== UPLOAD_ERR_NO_FILE) {
+            $temp = (string)($upload['tmp_name'] ?? '');
+            if ($uploadError !== UPLOAD_ERR_OK || !is_uploaded_file($temp) || ($upload['size'] ?? 0) > PROCEDURE_MAX_BYTES) {
+                $error = 'PDF upload failed. Choose a PDF within the host upload limit and 10 MB.';
+            } elseif (!class_exists('finfo') || strtolower(pathinfo((string)$upload['name'], PATHINFO_EXTENSION)) !== 'pdf'
+                || (new finfo(FILEINFO_MIME_TYPE))->file($temp) !== 'application/pdf'
+                || file_get_contents($temp, false, null, 0, 5) !== '%PDF-') {
+                $error = 'Choose a valid PDF file. PHP Fileinfo must be enabled.';
+            } else {
+                $directory = procedureDirectory(true);
+                $file = bin2hex(random_bytes(16)).'.pdf';
+                $newPath = procedureFilePath($directory, $file);
+                if ($newPath === '' || !move_uploaded_file($temp, $newPath)) {
+                    $error = 'Procedure storage is unavailable. Check the private folder and its write permissions.';
+                }
+            }
+        }
+        if ($error === '') {
+            $id = $id !== '' ? $id : bin2hex(random_bytes(16));
+            $record = ['title'=>$title, 'aux_id'=>$auxId, 'code'=>$machineCode] + $selection;
+            $record += ['file'=>$file, 'edit_token'=>bin2hex(random_bytes(16)), 'updated_at'=>date('c')];
+            $data['procedures'][$id] = $record;
+            auditAction($data,$currentUser,$existing ? 'REVISE_PROCEDURE' : 'ADD_PROCEDURE',
+                $record['title'].' · '.$record['model'].' · '.$record['machine'].' · '.$record['category']);
+            try {
+                saveData($data);
+            } catch (RuntimeException $exception) {
+                if ($newPath !== '') @unlink($newPath);
+                throw $exception;
+            }
+            if ($existing && $newPath !== '') {
+                $oldPath = procedureFilePath($directory, $existing['file']);
+                if ($oldPath !== '') @unlink($oldPath);
+            }
+            setFlash($existing ? 'Procedure updated.' : 'Procedure enrolled.');
+        } else {
+            setFlash($error);
+        }
+        header('Location: '.$_SERVER['PHP_SELF'].'?view=procedure&year='.$calendarYear.($id !== '' ? '&procedure='.rawurlencode($id) : '')); exit;
     }
     if ($action === 'update_profile') {
         $email=strtolower(trim((string)($_POST['email']??''))); $wantsNotifications=$email!=='' && isset($_POST['email_notifications']); $photoPath=''; $photoError='';
@@ -1154,7 +1623,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($action === 'approve_user' || $action === 'reject_user') {
         $targetId=(int)($_POST['user_id']??0); $newStatus=$action==='approve_user'?'approved':'rejected';
-        foreach ($data['users'] as &$user) if ((int)$user['id']===$targetId && ($user['role']??'')!=='admin') { $user['status']=$newStatus; $user['role']=($newStatus==='approved' && ($user['designation']??'')==='Administrator')?'admin':'user'; $user['approved_at']=$newStatus==='approved'?date('c'):null; $user['approved_by']=$currentUser['employee_no']; auditAction($data,$currentUser,strtoupper($newStatus).'_USER',$user['employee_no'].' - '.$user['name'].' as '.$user['designation']); }
+        foreach ($data['users'] as &$user) {
+            if ((int)$user['id'] !== $targetId || ($user['role'] ?? '') === 'admin') continue;
+            $roleByDesignation = ['Administrator' => 'admin', 'QA' => 'qa'];
+            $user['status'] = $newStatus;
+            $user['role'] = $newStatus === 'approved' ? ($roleByDesignation[$user['designation'] ?? ''] ?? 'user') : 'user';
+            $user['approved_at'] = $newStatus === 'approved' ? date('c') : null;
+            $user['approved_by'] = $currentUser['employee_no'];
+            auditAction($data, $currentUser, strtoupper($newStatus).'_USER', $user['employee_no'].' - '.$user['name'].' as '.$user['designation']);
+            break;
+        }
         unset($user); saveData($data); setFlash('User request '.$newStatus.'.'); header('Location: '.$_SERVER['PHP_SELF'].'?view=admin'); exit;
     }
     if ($action === 'change_admin_password') {
@@ -1168,44 +1646,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'set_frequency') {
         $id=(int)($_POST['id']??0); $week=(int)($_POST['week']??0); $freq=(string)($_POST['frequency']??'');
         $updatedDueDate='';
-        if ($week>=1 && $week<=52 && in_array($freq,['','W','M','Q','H','A'],true)) {
+        if ($week>=1 && $week<=$weekCount && in_array($freq,['','W','M','Q','H','A'],true)) {
             foreach ($data['equipment'] as &$eq) if ((int)$eq['id']===$id) {
-                $eq['schedule'][$week-1]=$freq;
-                if (!isset($eq['due_dates']) || !is_array($eq['due_dates'])) $eq['due_dates']=array_fill(0,52,'');
-                if ($freq==='') $eq['due_dates'][$week-1]='';
+                if ($calendarYear === APP_YEAR) $plan =& $eq;
+                else $plan =& $eq['calendar_by_year'][$calendarYear];
+                $plan['schedule'] ??= array_fill(0,$weekCount,'');
+                $plan['schedule'][$week-1]=$freq;
+                if (!isset($plan['due_dates']) || !is_array($plan['due_dates'])) $plan['due_dates']=array_fill(0,$weekCount,'');
+                if ($freq==='') $plan['due_dates'][$week-1]='';
                 else {
-                    $savedDate=(string)($eq['due_dates'][$week-1]??'');
-                    $referenceDate=$savedDate!=='' ? new DateTimeImmutable($savedDate) : (new DateTimeImmutable())->setISODate((int)$data['year'],$week)->modify('+5 days');
-                    $eq['due_dates'][$week-1]=advanceToPreviousScheduleDay($referenceDate)->format('Y-m-d');
+                    $savedDate=(string)($plan['due_dates'][$week-1]??'');
+                    $referenceDate=$savedDate!=='' ? new DateTimeImmutable($savedDate) : (new DateTimeImmutable())->setISODate($calendarYear,$week)->modify('+5 days');
+                    $plan['due_dates'][$week-1]=advanceToPreviousScheduleDay($referenceDate)->format('Y-m-d');
                 }
-                $updatedDueDate=(string)($eq['due_dates'][$week-1]??'');
+                $updatedDueDate=(string)($plan['due_dates'][$week-1]??'');
+                unset($plan);
             }
-            unset($eq); auditAction($data,$currentUser,'UPDATE_SCHEDULE','Equipment record '.$id.', WW'.$week.' changed to '.($freq?:'blank').'.'); saveData($data);
+            unset($eq); auditAction($data,$currentUser,'UPDATE_SCHEDULE','Equipment record '.$id.', '.$calendarYear.' WW'.$week.' changed to '.($freq?:'blank').'.'); saveData($data);
         }
         header('Content-Type: application/json'); echo json_encode(['ok'=>true,'due_date'=>$updatedDueDate]); exit;
     }
     if ($action === 'save_equipment') {
         $id=(int)($_POST['id']??0); $name=trim((string)($_POST['name']??'')); $code=trim((string)($_POST['code']??'')); $enrollmentDate=(string)($_POST['enrollment_date']??''); $startWeek=(int)($_POST['start_week']??0);
         $postedFrequencies=is_array($_POST['frequencies']??null)?array_map('strval',$_POST['frequencies']):[]; $frequencies=array_values(array_intersect(['W','M','Q','H','A'],$postedFrequencies)); $primaryFrequency=$frequencies[0]??'';
-        $validDate=DateTimeImmutable::createFromFormat('!Y-m-d',$enrollmentDate); $dateErrors=DateTimeImmutable::getLastErrors();
-        $validDate=$validDate!==false && ($dateErrors===false || (($dateErrors['warning_count']??0)===0 && ($dateErrors['error_count']??0)===0));
-        if ($validDate && $startWeek>=1 && $startWeek<=52) {
-            $weekday=(int)$validDate->format('N');
-            $enrollmentDate=(new DateTimeImmutable())->setISODate((int)$data['year'],$startWeek,$weekday)->format('Y-m-d');
+        $parsedEnrollmentDate=DateTimeImmutable::createFromFormat('!Y-m-d',$enrollmentDate); $dateErrors=DateTimeImmutable::getLastErrors();
+        $validDate=$parsedEnrollmentDate!==false && ($dateErrors===false || (($dateErrors['warning_count']??0)===0 && ($dateErrors['error_count']??0)===0));
+        if ($validDate && $startWeek>=1 && $startWeek<=$weekCount) {
+            $weekday=(int)$parsedEnrollmentDate->format('N');
+            $enrollmentDate=(new DateTimeImmutable())->setISODate($calendarYear,$startWeek,$weekday)->format('Y-m-d');
         }
-        if ($name==='' || $code==='' || !$frequencies || !$validDate || $startWeek<1 || $startWeek>52) { setFlash('Equipment name, Equipment ID, at least one applicable frequency, a valid start date, and a starting work week are required.'); }
-        elseif ($id===0) {
-            $generated=scheduleFromEnrollmentDate($enrollmentDate,$frequencies,(int)$data['year']);
-            $data['equipment'][]=['id'=>$data['next_id']++, 'name'=>$name, 'code'=>$code, 'schedule'=>$generated['schedule'], 'due_dates'=>$generated['due_dates'], 'planned_due_date'=>$enrollmentDate, 'planned_frequency'=>$primaryFrequency, 'planned_frequencies'=>$frequencies, 'enrolled_on'=>$enrollmentDate, 'start_week'=>$startWeek, 'schedule_mode'=>'enrollment_combined', 'schedule_rule_version'=>2];
-            auditAction($data,$currentUser,'ADD_EQUIPMENT',$code.' - '.$name.', frequencies '.implode('/',$frequencies).' starting '.$enrollmentDate.'.'); saveData($data); setFlash('Equipment added. Its combined 52-week PM schedule was generated from '.$enrollmentDate.'.');
-        } else {
-            $generated=scheduleFromEnrollmentDate($enrollmentDate,$frequencies,(int)$data['year']);
-            foreach ($data['equipment'] as &$eq) if ((int)$eq['id']===$id) { $eq['name']=$name; $eq['code']=$code; $eq['planned_frequency']=$primaryFrequency; $eq['planned_frequencies']=$frequencies; $eq['planned_due_date']=$enrollmentDate; $eq['enrolled_on']=$enrollmentDate; $eq['start_week']=$startWeek; $eq['schedule']=$generated['schedule']; $eq['due_dates']=$generated['due_dates']; $eq['schedule_mode']='enrollment_combined'; $eq['schedule_rule_version']=2; }
-            unset($eq); auditAction($data,$currentUser,'EDIT_EQUIPMENT',$code.' - '.$name.', frequencies '.implode('/',$frequencies).' starting '.$enrollmentDate.'.'); saveData($data); setFlash('Equipment details and combined 52-week PM schedule updated.');
+        if ($name==='' || $code==='' || !$frequencies || !$validDate || $startWeek<1 || $startWeek>$weekCount) { setFlash('Equipment name, Equipment ID, at least one applicable frequency, a valid start date, and a starting work week are required.'); }
+        else {
+            $generated = scheduleFromEnrollmentDate($enrollmentDate, $frequencies, $calendarYear);
+            $plan = $generated + [
+                'planned_due_date'=>$enrollmentDate, 'planned_frequency'=>$primaryFrequency,
+                'planned_frequencies'=>$frequencies, 'enrolled_on'=>$enrollmentDate,
+                'start_week'=>$startWeek, 'schedule_mode'=>'enrollment_combined', 'schedule_rule_version'=>2,
+            ];
+            if ($id === 0) {
+                $id = $data['next_id']++;
+                $data['equipment'][] = ['id'=>$id,'name'=>$name,'code'=>$code,'schedule'=>[],'due_dates'=>[]];
+            }
+            foreach ($data['equipment'] as &$eq) {
+                if ((int)$eq['id'] !== $id) continue;
+                $eq['name'] = $name;
+                $eq['code'] = $code;
+                if ($calendarYear === APP_YEAR) $eq = array_replace($eq, $plan);
+                else $eq['calendar_by_year'][$calendarYear] = $plan;
+                auditAction($data,$currentUser,'SAVE_EQUIPMENT',$code.' - '.$name.', '.$calendarYear.' schedule starting '.$enrollmentDate.'.');
+                saveData($data);
+                setFlash('Equipment and '.$calendarYear.' PM schedule saved.');
+                break;
+            }
+            unset($eq);
         }
+        header('Location: '.$_SERVER['PHP_SELF'].$manageScheduleUrl); exit;
     }
     if ($action === 'delete_equipment') {
         $id=(int)($_POST['id']??0);
+        foreach ($data['qa_reviews'] ?? [] as $key => $review) {
+            if ((int)$review['log']['equipment_id'] === $id) unset($data['qa_reviews'][$key]);
+        }
         $data['equipment']=array_values(array_filter($data['equipment'],fn($eq)=>(int)$eq['id']!==$id));
         $data['logs']=array_values(array_filter($data['logs'],fn($log)=>(int)$log['equipment_id']!==$id));
         auditAction($data,$currentUser,'DELETE_EQUIPMENT','Equipment record '.$id.' removed.'); saveData($data); setFlash('Equipment removed.');
@@ -1235,11 +1736,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($action === 'create_checklist_template') {
         $modelNumber=trim((string)($_POST['model_number']??'')); $modelExists=false;
-        foreach ($data['aux_information'] as $auxRow) { $values=normalizeAuxInformationRow($auxRow['values']??[]); if ($values[7]!=='' && strcasecmp($values[7],$modelNumber)===0) { $modelNumber=$values[7]; $modelExists=true; break; } }
-        if (!$modelExists) setFlash('Enroll the Model Number in Equipment / Aux Information first.');
+        $category=(string)($_POST['checklist_category']??'');
+        $machine=(string)($_POST['checklist_machine']??'');
+        foreach ($data['aux_information'] as $auxRow) {
+            $values=normalizeAuxInformationRow($auxRow['values']??[]);
+            if ($values[7]==='' || strcasecmp($values[7],$modelNumber)!==0) continue;
+            if (($category!=='' && $values[4]!==$category) || ($machine!=='' && $values[1]!==$machine)) continue;
+            $modelNumber=$values[7];
+            $modelExists=true;
+            break;
+        }
+        if (!$modelExists) setFlash('Select a matching Model Number from Equipment / Aux Information.');
         elseif (findChecklistTemplateByModel($data,$modelNumber)) setFlash('A checklist template already exists for model '.$modelNumber.'.');
         else { $data['checklist_templates'][]=['id'=>$data['next_checklist_template_id']++,'model_number'=>$modelNumber,'items'=>[]]; auditAction($data,$currentUser,'CREATE_CHECKLIST_TEMPLATE',$modelNumber.' model checklist created.'); saveData($data); setFlash('Blank checklist created for model '.$modelNumber.'.'); }
-        header('Location: '.$_SERVER['PHP_SELF'].'?view=checklists&model_number='.urlencode($modelNumber)); exit;
+        $query=http_build_query(['view'=>'checklists','model_number'=>$modelNumber,'checklist_category'=>$category,'checklist_machine'=>$machine]);
+        header('Location: '.$_SERVER['PHP_SELF'].'?'.$query); exit;
     }
     if ($action === 'delete_checklist_template') {
         $templateId=(int)($_POST['template_id']??0); $data['checklist_templates']=array_values(array_filter($data['checklist_templates'],fn($template)=>(int)$template['id']!==$templateId)); auditAction($data,$currentUser,'DELETE_CHECKLIST_TEMPLATE','Checklist template '.$templateId.' deleted.'); saveData($data); setFlash('Checklist template deleted.'); header('Location: '.$_SERVER['PHP_SELF'].'?view=checklists'); exit;
@@ -1253,15 +1764,103 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'delete_checklist_item') {
         $templateId=(int)($_POST['template_id']??0); $itemId=(int)($_POST['item_id']??0); $modelNumber=''; foreach ($data['checklist_templates'] as &$template) if ((int)$template['id']===$templateId) { $modelNumber=$template['model_number']; $template['items']=array_values(array_filter($template['items']??[],fn($item)=>(int)$item['id']!==$itemId)); break; } unset($template); auditAction($data,$currentUser,'DELETE_CHECKLIST_ITEM',$modelNumber.' checklist item '.$itemId.' deleted.'); saveData($data); setFlash('Checklist item deleted.'); header('Location: '.$_SERVER['PHP_SELF'].'?view=checklists&model_number='.urlencode($modelNumber)); exit;
     }
+    if (in_array($action, ['save_qa_rules', 'complete_pm', 'review_pm', 'callback_pm'], true)
+        && (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token']))) {
+        http_response_code(403);
+        exit('The PM form has expired. Reload the page and try again.');
+    }
+    if ($action === 'save_qa_rules') {
+        foreach (DEFAULT_QA_RULES as $rule => $default) {
+            $qaRules[$rule] = ($_POST['qa_rules'][$rule] ?? null) === '1';
+        }
+        $data['qa_rules'] = $qaRules;
+        $enabledRules = array_intersect_key(QA_RULE_LABELS, array_filter($qaRules));
+        auditAction($data, $currentUser, 'SAVE_QA_RULES', $enabledRules ? 'QA required for '.implode(', ', $enabledRules).'.' : 'All QA rules disabled.');
+        saveData($data);
+        setFlash('QA approval settings saved.');
+        header('Location: '.$_SERVER['PHP_SELF'].'?view=configuration'); exit;
+    }
+    if ($action === 'review_pm') {
+        $key = (string)($_POST['pm_key'] ?? '');
+        $review = $data['qa_reviews'][$key] ?? null;
+        $decision = (string)($_POST['decision'] ?? '');
+        $comment = trim((string)($_POST['qa_comment'] ?? ''));
+        if (!$isQa) {
+            http_response_code(403);
+            exit('QA access is required to review a PM.');
+        }
+        if (!$review || $review['status'] !== 'pending'
+            || $review['submission_id'] !== ($_POST['submission_id'] ?? '')) {
+            setFlash('This PM submission has already changed. Open the latest submission to review it.');
+        } elseif ((int)$review['log']['user_id'] === (int)$currentUser['id']) {
+            setFlash('A different QA user must review this PM.');
+        } elseif (!in_array($decision, ['approve', 'return'], true) || ($decision === 'return' && $comment === '')) {
+            setFlash('Choose a QA decision and enter a reason when returning a PM.');
+        } else {
+            $log = $review['log'];
+            $signoff = [
+                'user_id' => $currentUser['id'],
+                'reviewer' => $currentUser['name'].' ('.$currentUser['employee_no'].')',
+                'reviewed_at' => date('c'),
+                'comment' => $comment
+            ];
+            $reference = $log['equipment_code'].', '.$log['year'].' WW'.$log['week'].', '.$log['frequency'];
+            $isCallback = ($review['type'] ?? '') === 'callback';
+            if ($decision === 'approve' && $isCallback) {
+                foreach ($data['logs'] as &$targetLog) {
+                    if (callbackReviewKey($targetLog) !== $key) continue;
+                    $callbackNumber = applyCallback($targetLog, $log, $signoff);
+                    unset($data['qa_reviews'][$key]);
+                    auditAction($data, $currentUser, 'QA_APPROVE_CALLBACK', $reference.', callback '.$callbackNumber.' approved. '.$comment);
+                    saveData($data);
+                    setFlash('QA approval recorded. The callback update has been applied.');
+                    break;
+                }
+                unset($targetLog);
+                if (!isset($callbackNumber)) setFlash('The original PM record could not be found.');
+                header('Location: '.$_SERVER['PHP_SELF'].'?view=dashboard&year='.$calendarYear); exit;
+            }
+            if ($decision === 'approve') {
+                $log['qa_approval'] = $signoff;
+                $log['qa_due_date'] = $review['due_date'];
+                $data['logs'][] = $log;
+                unset($data['qa_reviews'][$key]);
+                auditAction($data, $currentUser, 'QA_APPROVE_PM', $reference.' approved and marked complete. '.$comment);
+                setFlash('QA approval recorded. PM marked complete for '.$log['equipment_code'].'.');
+            } else {
+                $data['qa_reviews'][$key]['status'] = 'returned';
+                $data['qa_reviews'][$key]['review'] = $signoff;
+                auditAction($data, $currentUser, $isCallback ? 'QA_RETURN_CALLBACK' : 'QA_RETURN_PM', $reference.' returned: '.$comment);
+                setFlash($isCallback ? 'Callback returned to maintenance for correction.' : 'PM returned to maintenance for correction.');
+            }
+            saveData($data);
+        }
+    }
     if ($action === 'complete_pm') {
         $id=(int)($_POST['id']??0); $week=(int)($_POST['week']??0); $frequency=(string)($_POST['frequency']??''); $equipmentRecord=null;
-        foreach ($data['equipment'] as $eq) if ((int)$eq['id']===$id) { $equipmentRecord=$eq; break; }
+        foreach ($data['equipment'] as $eq) if ((int)$eq['id']===$id) { $equipmentRecord=calendarEquipment($eq, $calendarYear); break; }
         $checklist=[]; $validationError='';
-        if (!$equipmentRecord || $week<1 || $week>53 || !in_array($frequency,['W','M','Q','H','A'],true)) $validationError='Invalid PM completion request.';
-        else {
-            $scheduledFrequency=(string)($equipmentRecord['schedule'][$week-1]??'');
-            $expectedFrequency=$scheduledFrequency!=='' ? $scheduledFrequency : (string)($equipmentRecord['planned_frequency']??'');
-            if ($frequency!==$expectedFrequency) $validationError='The PM frequency does not match the selected work-week schedule.';
+        $year = $calendarYear;
+        $key = $year.'-'.$id.'-'.$week;
+        $review = $data['qa_reviews'][$key] ?? null;
+        [$expectedFrequency, $dueDate] = $equipmentRecord && $week >= 1 && $week <= $weekCount
+            ? pmScheduleOccurrence($equipmentRecord, $year, $week) : ['', ''];
+        $performedOn = (string)($_POST['completed_on'] ?? date('Y-m-d'));
+        $parsedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $performedOn);
+        if (!in_array($frequency, ['W', 'M', 'Q', 'H', 'A'], true) || $dueDate === '' || $frequency !== $expectedFrequency) {
+            $validationError = 'The PM request does not match a scheduled occurrence with a due date.';
+        } elseif (!$parsedDate || $parsedDate->format('Y-m-d') !== $performedOn || $performedOn > date('Y-m-d')) {
+            $validationError = 'Enter a valid PM work date on or before today.';
+        } elseif (($review['status'] ?? '') === 'pending') {
+            $validationError = 'This PM is already pending QA approval.';
+        } else {
+            foreach ($data['logs'] as $existingLog) {
+                if ((int)$existingLog['year'] === $year && (int)$existingLog['equipment_id'] === $id
+                    && (int)$existingLog['week'] === $week) {
+                    $validationError = 'This PM has already been completed.';
+                    break;
+                }
+            }
         }
         $template=$equipmentRecord?findChecklistTemplate($data,(string)$equipmentRecord['code']):null;
         if ($validationError==='' && $template) {
@@ -1275,15 +1874,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($validationError!=='') setFlash($validationError);
         else {
-            $data['logs'][]=['equipment_id'=>$id,'equipment_code'=>$equipmentRecord['code'],'frequency'=>$frequency,'week'=>$week,'year'=>(int)$data['year'],'completed_on'=>$_POST['completed_on']??date('Y-m-d'),'technician'=>$currentUser['name'].' ('.$currentUser['employee_no'].')','user_id'=>$currentUser['id'],'work_order'=>'FF ASM 10','remarks'=>trim((string)($_POST['remarks']??'')),'checklist'=>$checklist,'created_at'=>date('c')];
-            auditAction($data,$currentUser,'COMPLETE_PM',$equipmentRecord['code'].', WW'.$week.', '.$frequency.' PM marked complete with '.count($checklist).' checklist item(s).'); saveData($data); setFlash('PM completion recorded under '.$currentUser['name'].'.');
+            $log=['equipment_id'=>$id,'equipment_code'=>$equipmentRecord['code'],'frequency'=>$frequency,'week'=>$week,'year'=>$calendarYear,'completed_on'=>$performedOn,'technician'=>$currentUser['name'].' ('.$currentUser['employee_no'].')','user_id'=>$currentUser['id'],'work_order'=>'FF ASM 10','remarks'=>trim((string)($_POST['remarks']??'')),'checklist'=>$checklist,'created_at'=>date('c')];
+            $reference = $equipmentRecord['code'].', '.$year.' WW'.$week.', '.$frequency;
+            if ($review || qaRequiredForDueDate($qaRules, $dueDate, date('Y-m-d'))) {
+                $data['qa_reviews'][$key] = [
+                    'submission_id' => bin2hex(random_bytes(16)),
+                    'status' => 'pending',
+                    'due_date' => $dueDate,
+                    'log' => $log,
+                ];
+                auditAction($data, $currentUser, 'SUBMIT_PM_FOR_QA', $reference.' submitted for QA approval.');
+                setFlash('PM log sheet submitted. Pending QA approval.');
+            } else {
+                $data['logs'][] = $log;
+                auditAction($data, $currentUser, 'COMPLETE_PM', $reference.' PM marked complete with '.count($checklist).' checklist item(s).');
+                setFlash('PM completion recorded under '.$currentUser['name'].'.');
+            }
+            saveData($data);
         }
     }
     if ($action === 'callback_pm') {
-        $recordIndex=(int)($_POST['record_index']??-1); $equipmentId=(int)($_POST['equipment_id']??0); $recordWeek=max(1,min(52,(int)($_POST['record_ww']??0))); $callbackAction=trim((string)($_POST['callback_action']??''));
+        $recordIndex=(int)($_POST['record_index']??-1); $equipmentId=(int)($_POST['equipment_id']??0); $recordWeek=max(1,min($weekCount,(int)($_POST['record_ww']??0))); $callbackAction=trim((string)($_POST['callback_action']??''));
         $results=is_array($_POST['callback_result']??null)?$_POST['callback_result']:[]; $remarks=is_array($_POST['callback_remarks']??null)?$_POST['callback_remarks']:[]; $validationError='';
         $log=$data['logs'][$recordIndex]??null;
-        if (!is_array($log) || (int)($log['equipment_id']??0)!==$equipmentId || (int)($log['week']??0)!==$recordWeek) $validationError='The selected PM record could not be verified.';
+        $key = is_array($log) ? callbackReviewKey($log) : '';
+        $review = $data['qa_reviews'][$key] ?? null;
+        if ($key === '' || $key !== ($_POST['callback_key'] ?? '') || (int)$log['equipment_id'] !== $equipmentId
+            || (int)($log['year'] ?? APP_YEAR) !== $calendarYear || (int)$log['week'] !== $recordWeek || (string)count($log['callback_history'] ?? []) !== ($_POST['callback_version'] ?? '')) {
+            $validationError='The PM record changed. Reload it before submitting a callback.';
+        } elseif (($review['status'] ?? '') === 'pending') $validationError='This callback is already pending QA approval.';
         elseif ($callbackAction==='') $validationError='Enter the action performed during the callback.';
         elseif (empty($log['checklist']) || !is_array($log['checklist'])) $validationError='This PM record has no checklist available for callback.';
         else {
@@ -1297,50 +1916,70 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         if ($validationError!=='') setFlash($validationError);
         else {
-            if (!isset($data['logs'][$recordIndex]['callback_history']) || !is_array($data['logs'][$recordIndex]['callback_history'])) $data['logs'][$recordIndex]['callback_history']=[];
-            $callbackNumber=count($data['logs'][$recordIndex]['callback_history'])+1;
-            $data['logs'][$recordIndex]['callback_history'][]=[
-                'callback_no'=>$callbackNumber,
-                'updated_at'=>date('c'),
-                'updated_by'=>$currentUser['name'].' ('.$currentUser['employee_no'].')',
+            $submission = [
+                'equipment_code'=>(string)($log['equipment_code'] ?? $equipmentId),
+                'equipment_id'=>$equipmentId,
+                'year'=>(int)($log['year'] ?? $data['year']),
+                'week'=>$recordWeek,
+                'frequency'=>(string)($log['frequency'] ?? ''),
+                'technician'=>$currentUser['name'].' ('.$currentUser['employee_no'].')',
                 'user_id'=>$currentUser['id'],
-                'action_remarks'=>$callbackAction,
-                'previous_checklist'=>$data['logs'][$recordIndex]['checklist'],
-                'previous_overall_remarks'=>(string)($data['logs'][$recordIndex]['remarks']??'')
+                'remarks'=>$callbackAction,
+                'checklist'=>$updatedChecklist,
+                'created_at'=>date('c'),
             ];
-            $data['logs'][$recordIndex]['checklist']=$updatedChecklist;
-            $data['logs'][$recordIndex]['last_callback_action']=$callbackAction;
-            $data['logs'][$recordIndex]['last_callback_at']=date('c');
-            $data['logs'][$recordIndex]['last_callback_by']=$currentUser['name'].' ('.$currentUser['employee_no'].')';
-            auditAction($data,$currentUser,'PM_CALLBACK',(string)($log['equipment_code']??$equipmentId).', WW'.$recordWeek.', callback '.$callbackNumber.': '.$callbackAction);
-            saveData($data); setFlash('PM callback updated successfully. The original completion and callback history were retained.');
+            $reference = $submission['equipment_code'].', '.$submission['year'].' WW'.$recordWeek;
+            if ($review || $qaRules['callback']) {
+                $data['qa_reviews'][$key] = [
+                    'type'=>'callback',
+                    'submission_id'=>bin2hex(random_bytes(16)),
+                    'status'=>'pending',
+                    'log'=>$submission,
+                ];
+                auditAction($data, $currentUser, 'SUBMIT_CALLBACK_FOR_QA', $reference.' callback submitted for QA approval.');
+                setFlash('Callback submitted. Pending QA approval.');
+            } else {
+                $callbackNumber = applyCallback($data['logs'][$recordIndex], $submission);
+                auditAction($data, $currentUser, 'PM_CALLBACK', $reference.', callback '.$callbackNumber.': '.$callbackAction);
+                setFlash('PM callback updated successfully. The original completion and callback history were retained.');
+            }
+            saveData($data);
         }
-        header('Location: '.$_SERVER['PHP_SELF'].'?view=records&equipment_id='.$equipmentId.'&record_ww='.$recordWeek); exit;
+        header('Location: '.$_SERVER['PHP_SELF'].'?view=records&equipment_id='.$equipmentId.'&record_ww='.$recordWeek.'&year='.$calendarYear); exit;
     }
-    if ($action === 'reset_data') { $users=$data['users']; $nextUserId=$data['next_user_id']; $auditLogs=$data['audit_logs']; $data=initialData(); $data['users']=$users; $data['next_user_id']=$nextUserId; $data['audit_logs']=$auditLogs; auditAction($data,$currentUser,'RESET_SCHEDULE','Reference schedule restored.'); saveData($data); setFlash('Reference schedule restored.'); }
-    $returnWeek=isset($_POST['return_ww']) ? max(1,min(53,(int)$_POST['return_ww'])) : 0;
-    header('Location: '.$_SERVER['PHP_SELF'].($returnWeek?'?view=dashboard&ww='.$returnWeek:'')); exit;
+    if ($action === 'reset_data') { $users=$data['users']; $nextUserId=$data['next_user_id']; $auditLogs=$data['audit_logs']; $procedures=$data['procedures']??[]; $data=initialData(); $data['procedures']=$procedures; $data['qa_rules']=$qaRules; $data['users']=$users; $data['next_user_id']=$nextUserId; $data['audit_logs']=$auditLogs; auditAction($data,$currentUser,'RESET_SCHEDULE','Reference schedule restored.'); saveData($data); setFlash('Reference schedule restored.'); }
+    $returnWeek=isset($_POST['return_ww']) ? max(1,min($weekCount,(int)$_POST['return_ww'])) : 0;
+    header('Location: '.$_SERVER['PHP_SELF'].($returnWeek?'?view=dashboard&ww='.$returnWeek.'&year='.$calendarYear:((($_GET['view']??'')==='manage')?$manageScheduleUrl:''))); exit;
 }
 
+if ($currentUser) {
+    $emailResult=sendDueEmailNotifications($data,false);
+    if (($emailResult['sent']+$emailResult['failed'])>0) { auditAction($data,null,'AUTOMATIC_DUE_EMAIL','Due items: '.$emailResult['due'].', sent: '.$emailResult['sent'].', failed: '.$emailResult['failed'].'.'); saveData($data); }
+}
+flock($dataLock, LOCK_UN);
+fclose($dataLock);
+
+$calendarMachines = array_map(fn($eq) => calendarEquipment($eq, $calendarYear), $data['equipment']);
 $completed=[];
-foreach ($data['logs'] as $log) $completed[$log['equipment_id'].'-'.$log['week']]=true;
-$currentWeek=(int)date('W');
-$selectedWeek=max(1,min(53,(int)($_GET['ww']??$currentWeek)));
+foreach ($data['logs'] as $log) if ((int)($log['year']??APP_YEAR)===$calendarYear) $completed[$log['equipment_id'].'-'.$log['week']]=true;
+$currentWeek=$calendarYear===$currentIsoYear ? (int)date('W') : 0;
+$selectedWeek=max(1,min($weekCount,(int)($_GET['ww']??($calendarYear<$currentIsoYear?$weekCount:$currentWeek))));
 $requestedView=(string)($_GET['view']??'dashboard');
+$canConfigure = ($currentUser['role'] ?? '') === 'admin';
 $isAdministrator=(($currentUser['role']??'')==='admin' || ($currentUser['designation']??'')==='Administrator');
-$view=in_array($requestedView,['manage','profile','records'],true) ? $requestedView : ((in_array($requestedView,['admin','aux','checklists','kpi'],true) && $isAdministrator) ? $requestedView : 'dashboard');
+$view=$requestedView==='configuration' && $canConfigure ? 'configuration' : (in_array($requestedView,['manage','profile','records','procedure'],true) ? $requestedView : ((in_array($requestedView,['admin','aux','checklists','kpi'],true) && $isAdministrator) ? $requestedView : 'dashboard'));
 $scheduled=$done=$overdue=0;
-foreach ($data['equipment'] as $eq) foreach ($eq['schedule'] as $i=>$f) if ($f!=='') {
+foreach ($calendarMachines as $eq) foreach ($eq['schedule'] as $i=>$f) if ($f!=='') {
     $scheduled++; $key=$eq['id'].'-'.($i+1);
-    if (isset($completed[$key])) $done++; elseif (($i+1)<$currentWeek && (int)$data['year']<=(int)date('Y')) $overdue++;
+    if (isset($completed[$key])) $done++; elseif (!empty($eq['due_dates'][$i]) && $eq['due_dates'][$i]<date('Y-m-d')) $overdue++;
 }
 $kpiFrequency=strtoupper(trim((string)($_GET['kpi_frequency']??'')));
 if (!in_array($kpiFrequency,['','W','M','Q','H','A'],true)) $kpiFrequency='';
-$kpiStartWeek=max(1,min(52,(int)($_GET['kpi_start_ww']??1)));
+$kpiStartWeek=max(1,min($weekCount,(int)($_GET['kpi_start_ww']??1)));
 $kpiTrendPeriod=strtolower(trim((string)($_GET['kpi_trend_period']??'monthly')));
 if (!in_array($kpiTrendPeriod,['monthly','quarterly'],true)) $kpiTrendPeriod='monthly';
 $kpiOverdueItems=[]; $kpiCallbackItems=[]; $equipmentById=[];
-foreach ($data['equipment'] as $eq) {
+foreach ($calendarMachines as $eq) {
     $equipmentById[(int)$eq['id']]=$eq;
     foreach (($eq['schedule']??[]) as $i=>$scheduledFrequency) {
         $scheduledFrequency=frequencyCode((string)$scheduledFrequency);
@@ -1355,6 +1994,7 @@ foreach ($data['equipment'] as $eq) {
     }
 }
 foreach (($data['logs']??[]) as $log) {
+    if ((int)($log['year']??APP_YEAR)!==$calendarYear) continue;
     $logFrequency=frequencyCode((string)($log['frequency']??''));
     if ($kpiFrequency!=='' && $logFrequency!==$kpiFrequency) continue;
     if ((int)($log['week']??0)<$kpiStartWeek) continue;
@@ -1371,9 +2011,9 @@ foreach (($data['logs']??[]) as $log) {
 usort($kpiOverdueItems,fn($a,$b)=>strcmp($a['due_date'],$b['due_date']));
 usort($kpiCallbackItems,fn($a,$b)=>strcmp($b['updated_at'],$a['updated_at']));
 $kpiOverdueTrend=array_fill(1,12,0); $kpiCallbackTrend=array_fill(1,12,0);
-foreach ($kpiOverdueItems as $item) if ((int)date('Y',strtotime($item['due_date']))===(int)$data['year']) $kpiOverdueTrend[(int)date('n',strtotime($item['due_date']))]++;
-foreach ($kpiCallbackItems as $item) if ($item['updated_at']!=='' && (int)date('Y',strtotime($item['updated_at']))===(int)$data['year']) $kpiCallbackTrend[(int)date('n',strtotime($item['updated_at']))]++;
-$kpiStartDate=(new DateTimeImmutable())->setISODate((int)$data['year'],$kpiStartWeek);
+foreach ($kpiOverdueItems as $item) if ((int)date('Y',strtotime($item['due_date']))===$calendarYear) $kpiOverdueTrend[(int)date('n',strtotime($item['due_date']))]++;
+foreach ($kpiCallbackItems as $item) if ($item['updated_at']!=='' && (int)date('Y',strtotime($item['updated_at']))===$calendarYear) $kpiCallbackTrend[(int)date('n',strtotime($item['updated_at']))]++;
+$kpiStartDate=(new DateTimeImmutable())->setISODate($calendarYear,$kpiStartWeek);
 $kpiStartMonth=(int)$kpiStartDate->format('n');
 $kpiTrendLabels=[]; $kpiOverdueSeries=[]; $kpiCallbackSeries=[];
 if ($kpiTrendPeriod==='quarterly') {
@@ -1391,14 +2031,8 @@ $kpiChartX=function(int $index,int $count):float { return $count<=1?505:55+($ind
 $kpiChartPoints=function(array $values,int $maximum) use ($kpiChartX):string { $points=[]; $count=count($values); foreach (array_values($values) as $index=>$value) { $x=$kpiChartX($index,$count); $y=235-(($value/$maximum)*185); $points[]=round($x,1).','.round($y,1); } return implode(' ',$points); };
 $dueItems=[];
 $scheduledThisWeek=0; $completedThisWeek=0;
-foreach ($data['equipment'] as $eq) {
-    $frequency=(string)($eq['schedule'][$selectedWeek-1]??'');
-    $dueDate=(string)($eq['due_dates'][$selectedWeek-1]??'');
-    if (($eq['schedule_mode']??'')!=='enrollment_combined' && ($frequency==='' || $dueDate==='')) {
-        $recurrenceFrequency=(string)($eq['planned_frequency']??'');
-        $dueDate=dueOccurrenceForWorkWeek((string)($eq['planned_due_date']??''),$recurrenceFrequency,(int)$data['year'],$selectedWeek)??'';
-        if ($frequency==='') $frequency=$recurrenceFrequency;
-    }
+foreach ($calendarMachines as $eq) {
+    [$frequency, $dueDate] = pmScheduleOccurrence($eq, $calendarYear, $selectedWeek);
     if ($dueDate==='' || $frequency==='') continue;
     $scheduledThisWeek++;
     $key=$eq['id'].'-'.$selectedWeek;
@@ -1406,39 +2040,83 @@ foreach ($data['equipment'] as $eq) {
     $dueItems[]=[
         'id'=>$eq['id'], 'name'=>$eq['name'], 'code'=>$eq['code'],
         'frequency'=>$frequency, 'completed'=>false,
-        'due_date'=>$dueDate, 'week'=>$selectedWeek
+        'due_date'=>$dueDate, 'week'=>$selectedWeek,
+        'qa_review'=>$data['qa_reviews'][$calendarYear.'-'.$eq['id'].'-'.$selectedWeek]??null
     ];
 }
 usort($dueItems,fn($a,$b)=>strcmp($a['due_date'],$b['due_date']));
 $dueThisWeek=count($dueItems);
 $selectedOverdue=count(array_filter($dueItems,fn($item)=>$item['due_date']<date('Y-m-d')));
-$selectedWeekStart=(new DateTimeImmutable())->setISODate((int)$data['year'],$selectedWeek);
+$selectedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$selectedWeek);
 $selectedWeekEnd=$selectedWeekStart->modify('+6 days');
 $recordEquipmentId=max(0,(int)($_GET['equipment_id']??0));
-$recordWorkWeek=max(0,min(52,(int)($_GET['record_ww']??0)));
+$recordWorkWeek=max(0,min($weekCount,(int)($_GET['record_ww']??0)));
 $recordSearchSubmitted=$view==='records' && array_key_exists('equipment_id',$_GET) && array_key_exists('record_ww',$_GET);
 $recordEquipment=null; $recordLogs=[];
 if ($recordEquipmentId>0 && $recordWorkWeek>0) {
-    foreach ($data['equipment'] as $eq) if ((int)$eq['id']===$recordEquipmentId) { $recordEquipment=$eq; break; }
+    foreach ($calendarMachines as $eq) if ((int)$eq['id']===$recordEquipmentId) { $recordEquipment=$eq; break; }
     if ($recordEquipment) {
-        foreach ($data['logs'] as $logIndex=>$log) if ((int)($log['equipment_id']??0)===$recordEquipmentId && (int)($log['week']??0)===$recordWorkWeek) { $log['_record_index']=$logIndex; $recordLogs[]=$log; }
+        foreach ($data['logs'] as $logIndex=>$log) if ((int)($log['year']??APP_YEAR)===$calendarYear && (int)($log['equipment_id']??0)===$recordEquipmentId && (int)($log['week']??0)===$recordWorkWeek) { $log['_record_index']=$logIndex; $recordLogs[]=$log; }
         usort($recordLogs,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
     }
 }
-$auxMachineIds=[]; $auxMachineNames=[]; $auxCategories=[]; $auxModelNumbers=[]; $equipmentModelMap=[];
+$auxMachineIds=[]; $auxMachineNames=[]; $auxCategories=[]; $auxModelNumbers=[]; $equipmentModelMap=[]; $checklistSelectOptions=[];
 foreach (($data['aux_information']??[]) as $auxFilterRow) {
     $auxValues=normalizeAuxInformationRow(is_array($auxFilterRow['values']??null)?$auxFilterRow['values']:[]);
     if ($auxValues[0]!=='') $auxMachineIds[$auxValues[0]]=$auxValues[0];
     if ($auxValues[1]!=='') $auxMachineNames[$auxValues[1]]=$auxValues[1];
     if ($auxValues[4]!=='') $auxCategories[$auxValues[4]]=$auxValues[4];
-    if ($auxValues[7]!=='') $auxModelNumbers[$auxValues[7]]=$auxValues[7];
+    if ($auxValues[7]!=='') {
+        $auxModelNumbers[$auxValues[7]]=$auxValues[7];
+        if ($view==='checklists') $checklistSelectOptions[]=['category'=>$auxValues[4],'machine'=>$auxValues[1],'model'=>$auxValues[7]];
+    }
     if ($auxValues[0]!=='' && $auxValues[7]!=='') $equipmentModelMap[strtolower(normalizedMachineId($auxValues[0]))]=$auxValues[7];
 }
 natcasesort($auxMachineIds); natcasesort($auxMachineNames); natcasesort($auxCategories); natcasesort($auxModelNumbers);
 $checklistModelNumber=trim((string)($_GET['model_number']??'')); $selectedChecklistTemplate=$checklistModelNumber!==''?findChecklistTemplateByModel($data,$checklistModelNumber):null;
+$monthDays = $monthOccurrences = $dailyPmCount = $monthWeekSpans = [];
+$monthTitle = '';
+if ($view === 'manage' && $scheduleMonth) {
+    $firstDay = new DateTimeImmutable(sprintf('%04d-%02d-01', $calendarYear, $scheduleMonth));
+    $monthTitle = $firstDay->format('F Y');
+    $day = $firstDay;
+    for ($dayNumber=1; $dayNumber<=(int)$firstDay->format('t'); $dayNumber++, $day=$day->modify('+1 day')) {
+        $date = $day->format('Y-m-d');
+        $monthDays[$date] = $day;
+        $weekKey = $day->format('o-W');
+        if (!isset($monthWeekSpans[$weekKey])) {
+            $monthWeekSpans[$weekKey] = ['week'=>$day->format('W'), 'year'=>$day->format('o'), 'days'=>0];
+        }
+        $monthWeekSpans[$weekKey]['days']++;
+        $dailyPmCount[$date] = 0;
+    }
+    $monthWeeks = [];
+    foreach ($monthDays as $day) {
+        $isoYear = (int)$day->format('o');
+        if (in_array($isoYear, PM_CALENDAR_YEARS, true)) $monthWeeks[$isoYear][(int)$day->format('W')] = true;
+    }
+    foreach ($data['equipment'] as $equipment) {
+        $id = $equipment['id'];
+        foreach ($monthWeeks as $isoYear => $weeks) {
+            $plan = calendarEquipment($equipment, $isoYear);
+            foreach (array_keys($weeks) as $week) {
+                [$frequency, $date] = pmScheduleOccurrence($plan, $isoYear, $week);
+                if ($frequency === '' || !isset($monthDays[$date])) continue;
+                if (!isset($monthOccurrences[$id][$date])) $dailyPmCount[$date]++;
+                $monthOccurrences[$id][$date] = ['frequency'=>$frequency, 'year'=>$isoYear, 'week'=>$week];
+            }
+        }
+    }
+    foreach ($data['logs'] as $log) {
+        $logYear = (int)($log['year'] ?? APP_YEAR);
+        if (isset($monthWeeks[$logYear][(int)$log['week']])) {
+            $monthCompleted[$logYear][$log['equipment_id'].'-'.$log['week']] = true;
+        }
+    }
+}
 $calendarWeeks=[]; $calendarMonths=[]; $calendarQuarters=[];
-for ($calendarWeek=1;$calendarWeek<=52;$calendarWeek++) {
-    $weekStart=(new DateTimeImmutable())->setISODate((int)$data['year'],$calendarWeek);
+for ($calendarWeek=1;$calendarWeek<=$weekCount;$calendarWeek++) {
+    $weekStart=(new DateTimeImmutable())->setISODate($calendarYear,$calendarWeek);
     $representativeDate=$weekStart->modify('+3 days'); // Thursday assigns cross-month weeks consistently.
     $monthKey=$representativeDate->format('Y-m'); $monthLabel=strtoupper($representativeDate->format('F'));
     $quarterNumber=(int)ceil(((int)$representativeDate->format('n'))/3); $quarterKey=$representativeDate->format('Y').'-Q'.$quarterNumber;
@@ -1475,7 +2153,7 @@ header{background:linear-gradient(115deg,#7f1d24,#a5262e);color:#fff;padding:22p
 .due-table{width:100%;min-width:820px;font-size:14px}.due-table th{position:static;background:var(--navy);color:#fff}.due-table td{text-align:left;padding:12px}.due-date-form{display:flex;align-items:center;gap:6px;margin:0}.due-date-form input{width:145px}.badge{display:inline-block;padding:5px 10px;border-radius:20px;color:#fff;font-weight:700}.status-due{background:var(--red)}.status-done{background:var(--green)}.pm-warning-row td,.pm-upcoming-row td{background:#fff6bf}.status-warning{background:#d69400;color:#211700}.status-overdue{background:#b4232a}.pm-upcoming-row td{animation:pmAdvanceBlink 1s steps(2,start) infinite}.status-alarm{animation:pmBadgeBlink 1s steps(2,start) infinite}.sound-alarm-on{background:#168454!important}.sound-alarm-alert{background:#b4232a!important;box-shadow:0 0 0 3px #ffd84d}@keyframes pmAdvanceBlink{50%{background:#ffd84d}}@keyframes pmBadgeBlink{50%{opacity:.35;box-shadow:0 0 0 4px #ffd84d}}@media(prefers-reduced-motion:reduce){.pm-upcoming-row td,.status-alarm{animation:none}.status-alarm{box-shadow:0 0 0 3px #ffd84d}}
 input,select,textarea{border:1px solid #cfbfc0;border-radius:6px;padding:8px;background:#fff}input:focus,select:focus,textarea:focus{outline:2px solid #dca4a7;border-color:var(--blue)}.search{min-width:250px}.panel{padding:14px}.table-wrap{overflow:auto;max-height:68vh;border:1px solid #dfd2d3;border-radius:7px}
 table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font-size:12px}th,td{border-right:1px solid #e5d9da;border-bottom:1px solid #e5d9da;text-align:center;padding:6px;white-space:nowrap}thead th{position:sticky;top:0;background:var(--navy);color:#fff;z-index:3}.sticky{position:sticky;left:0;background:#fff;z-index:2}.sticky2{position:sticky;left:45px;background:#fff;z-index:2;text-align:left;min-width:245px}.sticky3{position:sticky;left:290px;background:#fff;z-index:2;min-width:92px}thead .sticky,thead .sticky2,thead .sticky3{z-index:5;background:var(--navy)}
-.schedule-calendar{width:100%;min-width:2400px;table-layout:fixed;font-size:12px}.schedule-calendar thead th{border-color:#8f5559;padding:4px}.schedule-calendar .calendar-quarter{top:0;height:27px;background:#5f171c;font-size:11px;letter-spacing:.2px}.schedule-calendar .calendar-month{top:27px;height:25px;background:#7f1d24;font-size:10px}.schedule-calendar .calendar-week{top:52px;height:44px;background:#a5262e;width:38px;min-width:38px;padding:3px 1px;font-size:10px;overflow:hidden}.schedule-calendar .calendar-week small{display:block;font-size:8px;margin-top:3px;font-weight:400;line-height:1}.schedule-calendar thead .calendar-fixed{top:0;vertical-align:middle}.schedule-calendar .sticky{left:0;width:45px;min-width:45px;padding:4px}.schedule-calendar .sticky2{left:45px;width:245px;min-width:245px;max-width:245px;padding:5px 8px;overflow:hidden;text-overflow:ellipsis}.schedule-calendar .sticky3{left:290px;width:92px;min-width:92px;max-width:92px;padding:5px;overflow:hidden;text-overflow:ellipsis}.schedule-calendar thead th:last-child,.schedule-calendar tbody td:last-child{width:105px;min-width:105px}.schedule-calendar tbody tr:nth-child(even) td{background:#fcf8f8}.schedule-calendar tbody tr:hover td{background:#fff4dc}.schedule-calendar tbody tr:hover .sticky,.schedule-calendar tbody tr:hover .sticky2,.schedule-calendar tbody tr:hover .sticky3{background:#fff4dc}.schedule-calendar td{height:46px;padding:3px}.schedule-calendar .freq{width:32px;height:34px;padding:0;line-height:1;border-radius:5px}.schedule-calendar .freq-code{font-weight:800;font-size:11px}.schedule-calendar .freq-date{display:none}.schedule-calendar .actions{gap:3px;justify-content:center}.schedule-calendar .actions .small{padding:5px 6px;font-size:10px}
+.schedule-calendar{width:100%;min-width:2400px;table-layout:fixed;font-size:12px}.schedule-calendar thead th{border-color:#8f5559;padding:4px}.schedule-calendar .calendar-quarter{top:0;height:27px;background:#5f171c;font-size:11px;letter-spacing:.2px}.schedule-calendar .calendar-month{top:27px;height:25px;background:#7f1d24;font-size:10px}.schedule-calendar .calendar-week{top:52px;height:44px;background:#a5262e;width:38px;min-width:38px;padding:3px 1px;font-size:10px;overflow:hidden}.schedule-calendar .calendar-week small{display:block;font-size:8px;margin-top:3px;font-weight:400;line-height:1}.schedule-calendar thead .calendar-fixed{top:0;vertical-align:middle}.schedule-calendar .sticky{left:0;width:45px;min-width:45px;padding:4px}.schedule-calendar .sticky2{left:45px;width:245px;min-width:245px;max-width:245px;padding:5px 8px;overflow:hidden;text-overflow:ellipsis}.schedule-calendar .sticky3{left:290px;width:92px;min-width:92px;max-width:92px;padding:5px;overflow:hidden;text-overflow:ellipsis}.annual-schedule .annual-actions{width:105px;min-width:105px}.schedule-calendar tbody tr:nth-child(even) td{background:#fcf8f8}.schedule-calendar tbody tr:hover td{background:#fff4dc}.schedule-calendar tbody tr:hover .sticky,.schedule-calendar tbody tr:hover .sticky2,.schedule-calendar tbody tr:hover .sticky3{background:#fff4dc}.schedule-calendar td{height:46px;padding:3px}.schedule-calendar .freq{width:32px;height:34px;padding:0;line-height:1;border-radius:5px}.schedule-calendar .freq-code{font-weight:800;font-size:11px}.schedule-calendar .freq-date{display:none}.schedule-calendar .actions{gap:3px;justify-content:center}.schedule-calendar .actions .small{padding:5px 6px;font-size:10px}
 .freq{display:inline-flex;align-items:center;justify-content:center;width:31px;height:29px;padding:0;border-radius:5px;color:#fff;font-size:11px}.f-W{background:#3b82f6}.f-M{background:#16a34a}.f-Q{background:#9333ea}.f-H{background:#e9820b}.f-A{background:#dc2626}.f-none{background:#e5eaf0;color:#778392}.done{outline:3px solid #19c37d;outline-offset:-3px}.overdue{box-shadow:inset 0 -4px #d72f2f}.today{background:#fff5c2!important;color:#17223a!important}.legend{display:flex;gap:13px;flex-wrap:wrap;margin:10px 0}.dot{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:4px}
 .modal{display:none;position:fixed;inset:0;background:#3b0b0f99;z-index:20;align-items:center;justify-content:center;padding:14px}.modal.show{display:flex}.modal-box{width:min(520px,94vw);max-height:calc(100vh - 28px);overflow:auto;background:#fff;border-radius:12px;border-top:6px solid var(--blue);padding:20px}.modal-box h2{margin-top:0;color:var(--navy)}.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}.grid>*{min-width:0}.field{display:flex;flex-direction:column;gap:5px;min-width:0}.field>input:not([type=checkbox]),.field>select,.field>textarea{width:100%;min-width:0}.full{grid-column:1/-1}.flash{padding:11px 15px;background:#f8eeee;border:1px solid #dca4a7;color:#68191e;border-radius:7px;margin-bottom:12px}.actions{display:flex;gap:5px}.small{padding:5px 8px;font-size:11px}
 #equipmentModal .modal-box{width:min(880px,96vw)}#equipmentModal fieldset{min-width:0;margin:0}.frequency-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;margin:7px 0}.frequency-choices label{display:flex;align-items:center;gap:7px;padding:9px;border:1px solid #dfd2d3;border-radius:6px;background:#faf5f5;white-space:nowrap;min-width:0}
@@ -1483,16 +2161,90 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 .checklist-template .table-wrap{overflow-x:hidden}.blank-checklist-table{width:100%;min-width:0!important;table-layout:fixed}.blank-checklist-table th,.blank-checklist-table td{white-space:normal;vertical-align:top}.blank-checklist-table th:nth-child(1),.blank-checklist-table td:nth-child(1){width:5%;text-align:center}.blank-checklist-table th:nth-child(2),.blank-checklist-table td:nth-child(2){width:67%;text-align:justify;line-height:1.45;overflow-wrap:anywhere}.blank-checklist-table th:nth-child(3),.blank-checklist-table td:nth-child(3){width:13%;text-align:center}.blank-checklist-table th:nth-child(4),.blank-checklist-table td:nth-child(4){width:15%;text-align:center}.blank-checklist-table .actions{justify-content:center;flex-wrap:wrap}
 @media(max-width:800px){.cards{grid-template-columns:1fr 1fr}.wrap{padding:10px}.grid{grid-template-columns:1fr}.full{grid-column:auto}}
 @media print{header,.cards,.toolbar,.legend,.actions,.record-actions{display:none!important}.wrap,.panel{padding:0;box-shadow:none}.table-wrap{overflow:visible;max-height:none}table{font-size:8px;min-width:0}th,td{padding:2px}.sticky,.sticky2,.sticky3{position:static}.record-sheet{break-after:page}.record-meta{grid-template-columns:repeat(4,1fr)}}
+/* Size the weekly columns directly rather than relying on merged header cells. */
+.annual-schedule{width:<?=486+$weekCount*38+($canConfigure?105:0)?>px;min-width:<?=486+$weekCount*38+($canConfigure?105:0)?>px}
+.annual-schedule .annual-number{width:45px}
+.annual-schedule .annual-name{width:245px}
+.annual-schedule .annual-id{width:92px}
+.annual-schedule .annual-week{width:38px}
+@media(max-width:700px){
+ .annual-schedule .sticky,.annual-schedule .sticky2,.annual-schedule .sticky3,.annual-schedule .schedule-frequency{left:auto}
+}
+.monthly-schedule{min-width:calc(486px + <?=max(1,count($monthDays))?> * 35px);table-layout:fixed}
+.monthly-schedule .month-no-column{width:45px}
+.monthly-schedule .month-name-column{width:245px}
+.monthly-schedule .month-code-column{width:92px}
+.schedule-frequency-column,.schedule-calendar .schedule-frequency{width:104px;min-width:104px}
+.schedule-calendar .schedule-frequency{position:sticky;left:382px;background:#fff;z-index:2;font-weight:700}
+.schedule-calendar thead .schedule-frequency{background:var(--navy);z-index:5}
+.monthly-schedule .month-day-column{width:35px}
+.monthly-schedule .month-week{height:26px;background:#7f1d24}
+.monthly-schedule .month-day{top:26px;height:42px;min-width:35px;background:#a5262e}
+.monthly-schedule .month-day small{display:block;font-size:9px;font-weight:400;margin-top:2px}
+.monthly-schedule .daily-count td,.monthly-schedule .daily-count th{position:sticky;top:68px;z-index:3;background:#f8e9df;color:#352a2b;font-weight:700}
+.monthly-schedule .daily-count th{text-align:left;padding-left:10px;z-index:5}
+.monthly-schedule .daily-count td.busy-day{background:#f6c8a4;color:#611b1b}
+.monthly-schedule thead th.month-week:last-child,.monthly-schedule thead th.month-day:last-child{width:auto;min-width:0}.monthly-schedule tbody td:last-child{min-width:35px;width:35px}
+.monthly-schedule thead th.sunday{background:#675459}
+.monthly-schedule tbody tr td.sunday{background:#ede9e9}
+.monthly-schedule td{height:34px}
+.monthly-schedule .freq{width:25px;height:24px}
+@media print{
+ .monthly-schedule{min-width:0}
+ .monthly-schedule .month-no-column{width:20px}
+ .monthly-schedule .month-name-column{width:125px}
+ .monthly-schedule .month-code-column{width:52px}
+ .schedule-calendar .schedule-frequency,.schedule-frequency-column{position:static;width:60px;min-width:0}
+ .monthly-schedule .month-day-column,.monthly-schedule .month-day,.monthly-schedule tbody td:last-child{min-width:0;width:auto}
+ .monthly-schedule .month-day,.monthly-schedule .month-week{position:static}
+ .monthly-schedule .sticky{width:20px;min-width:0}
+ .monthly-schedule .sticky2{width:125px;min-width:0}
+ .monthly-schedule .sticky3{width:52px;min-width:0}
+ .monthly-schedule .freq{width:14px;height:14px;font-size:8px}
+ .monthly-schedule .daily-count td,.monthly-schedule .daily-count th{position:static}
+}
 </style></head><body>
 <?php if(!$currentUser):?>
 <main class="login-page"><section class="login-card"><div class="brand-lockup"><div class="brand-name">KAYNES<span>SEMICON</span></div></div><h1>🔐 Preventive Maintenance Electronic System</h1><?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?><form method="post"><input type="hidden" name="action" value="login"><label class="field">Employee No.<input name="employee_no" placeholder="Enter employee number" autocomplete="username" required autofocus></label><label class="field">Password<input type="password" name="password" placeholder="Enter password" autocomplete="current-password" required></label><button class="login-submit">Log In</button></form><div class="signup-area"><p>New personnel requiring access?</p><button type="button" onclick="openSignup()">Sign Up for Approval</button></div></section></main>
-<div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request will be sent to the Administrator for approval.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="Administrator">Administrator</option></select></label><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
+<div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request will be sent to the Administrator for approval.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="QA">QA</option><option value="Administrator">Administrator</option></select></label><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
 <script>function openSignup(){const modal=document.getElementById('signupModal');modal.querySelectorAll('input[name="email"],input[name="photo"]').forEach(input=>input.required=false);modal.classList.add('show')}function closeModal(id){document.getElementById(id).classList.remove('show')}document.querySelectorAll('.modal').forEach(m=>m.addEventListener('click',e=>{if(e.target===m)m.classList.remove('show')}));</script>
 </body></html><?php exit; endif;?>
-<header><div><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$data['year'])?></p></div><div class="account"><?php if($currentUser):?><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div><form method="post"><input type="hidden" name="action" value="logout"><button class="btn secondary">Log Out</button></form><?php else:?><button onclick="openLogin()">Log In</button><button class="btn secondary" onclick="openSignup()">Sign Up</button><?php endif;?></div></header>
+<header><div><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div><div class="account"><?php if($currentUser):?><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div><form method="post"><input type="hidden" name="action" value="logout"><button class="btn secondary">Log Out</button></form><?php else:?><button onclick="openLogin()">Log In</button><button class="btn secondary" onclick="openSignup()">Sign Up</button><?php endif;?></div></header>
 <main class="wrap">
 <?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?>
-<nav class="nav"><a class="btn <?=$view==='dashboard'?'active':'secondary'?>" href="?view=dashboard">Dashboard</a><a class="btn <?=$view==='manage'?'active':'secondary'?>" href="?view=manage"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="btn <?=$view==='records'?'active':'secondary'?>" href="?view=records">PM Records</a><a class="btn <?=$view==='profile'?'active':'secondary'?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="btn <?=$view==='admin'?'active':'secondary'?>" href="?view=admin">Admin Approval</a><a class="btn <?=$view==='aux'?'active':'secondary'?>" href="?view=aux">Equipment / Aux Information</a><a class="btn <?=$view==='checklists'?'active':'secondary'?>" href="?view=checklists">PM Checklists</a><a class="btn kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi">PM KPI</a><?php endif;?></nav>
+<nav class="nav"><a class="btn <?=$view==='dashboard'?'active':'secondary'?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="btn <?=$view==='manage'?'active':'secondary'?>" href="?view=manage&year=<?=$calendarYear?>"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="btn <?=$view==='records'?'active':'secondary'?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="btn <?=$view==='profile'?'active':'secondary'?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="btn <?=$view==='admin'?'active':'secondary'?>" href="?view=admin">Admin Approval</a><a class="btn <?=$view==='aux'?'active':'secondary'?>" href="?view=aux">Equipment / Aux Information</a><a class="btn <?=$view==='checklists'?'active':'secondary'?>" href="?view=checklists">PM Checklists</a><a class="btn kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><?php if($canConfigure):?><a class="btn <?=$view==='configuration'?'active':'secondary'?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?>
+<a class="btn <?=$view==='procedure'?'active':'secondary'?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
+<?php if ($view === 'dashboard' && $isQa): ?>
+<section class="panel">
+ <h2>PMs and Callbacks Pending QA Approval</h2>
+ <?php $pendingReviews = array_filter($data['qa_reviews'] ?? [], fn($review) => $review['status'] === 'pending'); ?>
+ <?php if (!$pendingReviews): ?><p>No items awaiting QA approval.</p><?php endif; ?>
+ <?php foreach ($pendingReviews as $key => $review): $log = $review['log']; $isCallback = ($review['type'] ?? '') === 'callback'; ?>
+ <details id="qa-<?=e($review['submission_id'])?>" style="margin-bottom:12px">
+  <summary><b><?=e($log['equipment_code'])?></b> · <?=e((string)$log['year'])?> WW<?=e((string)$log['week'])?> · <?=e(frequencyName($log['frequency']))?> · <?=$isCallback ? 'Callback' : 'Due '.e($review['due_date'])?></summary>
+  <p>Submitted by <?=e($log['technician'])?> on <?=e(date('d/m/Y H:i', strtotime($log['created_at'])))?> IST.<?php if (!$isCallback): ?> PM work date <?=e($log['completed_on'])?>.<?php endif; ?></p>
+  <?php if ($log['remarks'] !== ''): ?><p>Maintenance remarks · <?=e($log['remarks'])?></p><?php endif; ?>
+  <?php if ($log['checklist']): ?>
+  <div class="table-wrap"><table class="due-table"><thead><tr><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody>
+  <?php foreach ($log['checklist'] as $check): ?><tr><td><?=e($check['item'])?></td><td><?=e($check['result'])?></td><td><?=e($check['remarks'])?></td></tr><?php endforeach; ?>
+  </tbody></table></div>
+  <?php else: ?><p>No equipment checklist was configured for this submission.</p><?php endif; ?>
+  <?php if ((int)$log['user_id'] !== (int)$currentUser['id']): ?>
+  <form method="post" class="grid" style="margin-top:12px">
+   <input type="hidden" name="action" value="review_pm">
+   <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
+   <input type="hidden" name="return_ww" value="<?=$selectedWeek?>">
+   <input type="hidden" name="pm_key" value="<?=e($key)?>">
+   <input type="hidden" name="submission_id" value="<?=e($review['submission_id'])?>">
+   <label class="field full">QA Remarks (required when returning)<textarea name="qa_comment" rows="2"></textarea></label>
+   <button name="decision" value="approve"><?=$isCallback ? 'Approve Callback' : 'Approve PM'?></button>
+   <button name="decision" value="return" class="btn secondary">Return for Correction</button>
+  </form>
+  <?php else: ?><p>A different QA user must review this PM.</p><?php endif; ?>
+ </details>
+ <?php endforeach; ?>
+</section>
+<?php endif; ?>
 <?php if($view==='dashboard' && ($currentUser['role']??'')==='admin'):?>
 <section class="cards">
  <div class="card"><span>Selected Work Week</span><b>WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></b></div>
@@ -1503,58 +2255,144 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php endif;?>
 <?php if($view==='dashboard'):?>
 <section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">PM Due List — WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></h2><span><?=e($selectedWeekStart->format('M d'))?>–<?=e($selectedWeekEnd->format('M d, Y'))?></span></div><form method="get" style="margin-left:auto"><input type="hidden" name="view" value="dashboard"><select name="ww" onchange="this.form.submit()" aria-label="Select Work Week"><?php for($ww=1;$ww<=53;$ww++):$wwStart=(new DateTimeImmutable())->setISODate((int)$data['year'],$ww);?><option value="<?=$ww?>" <?=$ww===$selectedWeek?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?> · <?=e($wwStart->format('M d'))?>–<?=e($wwStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select></form><input id="dueSearch" class="search" placeholder="Search equipment name..."><select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select><button type="button" id="soundAlarmButton" class="btn secondary" onclick="toggleOverdueAlarm()">Due Alarm ON</button></div>
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">PM Due List — WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></h2><span><?=e($selectedWeekStart->format('M d'))?>–<?=e($selectedWeekEnd->format('M d, Y'))?></span></div><form method="get" style="margin-left:auto"><input type="hidden" name="view" value="dashboard"><input type="hidden" name="year" value="<?=$calendarYear?>"><select name="ww" onchange="this.form.submit()" aria-label="Select Work Week"><?php for($ww=1;$ww<=$weekCount;$ww++):$wwStart=(new DateTimeImmutable())->setISODate($calendarYear,$ww);?><option value="<?=$ww?>" <?=$ww===$selectedWeek?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?> · <?=e($wwStart->format('M d'))?>–<?=e($wwStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select></form><input id="dueSearch" class="search" placeholder="Search equipment name..."><select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select><button type="button" id="soundAlarmButton" class="btn secondary" onclick="toggleOverdueAlarm()">Due Alarm ON</button></div>
  <div class="table-wrap" style="max-height:none"><table class="due-table" id="dueTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Due Date</th><th>Frequency Level</th><th>Status</th><th>Action</th></tr></thead><tbody>
  <?php if(!$dueItems):?><tr><td colspan="7" style="text-align:center;padding:28px">No PM is scheduled for this week.</td></tr><?php endif;?>
  <?php foreach($dueItems as $i=>$item):$daysRemaining=(int)(new DateTimeImmutable(date('Y-m-d')))->diff(new DateTimeImmutable($item['due_date']))->format('%r%a');$alarmClass=$daysRemaining<=0?'pm-warning-row':($daysRemaining<=2?'pm-upcoming-row':'');$statusText=$daysRemaining<0?'Overdue':($daysRemaining===0?'Due Today':($daysRemaining<=2?'Due in '.$daysRemaining.' Day'.($daysRemaining===1?'':'s'):'Scheduled'));$statusClass=$daysRemaining<0?'status-overdue':($daysRemaining<=2?'status-warning':'status-due');?>
- <tr class="<?=$alarmClass?>" data-due-alarm="<?=$daysRemaining<=0?'1':'0'?>" data-code="<?=e(strtolower($item['code']))?>" data-search="<?=e(strtolower($item['name'].' '.$item['code'].' '.frequencyName($item['frequency']).' '.$item['due_date']))?>"><td><?=$i+1?></td><td><b><?=e($item['name'])?></b></td><td><?=e($item['code'])?></td><td><b><?=e((new DateTimeImmutable($item['due_date']))->format('d/m/Y'))?></b></td><td><span class="badge f-<?=e(frequencyCode($item['frequency']))?>"><?=e(frequencyCode($item['frequency']))?> – <?=e(frequencyName($item['frequency']))?></span></td><td><span class="badge <?=$statusClass?> <?=($daysRemaining>0&&$daysRemaining<=2)?'status-alarm':''?>"><?=e($statusText)?></span></td><td><?php if($currentUser):?><button onclick='openCompletion(<?=$item['id']?>,<?=$item['week']?>,<?=json_encode($item['frequency'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item['name'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item['code'],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Mark Complete</button><?php else:?><button class="btn secondary" onclick="openLogin()">Log In to Complete</button><?php endif;?></td></tr>
+ <tr class="<?=$alarmClass?>" data-due-alarm="<?=$daysRemaining<=0?'1':'0'?>" data-code="<?=e(strtolower($item['code']))?>" data-search="<?=e(strtolower($item['name'].' '.$item['code'].' '.frequencyName($item['frequency']).' '.$item['due_date']))?>"><td><?=$i+1?></td><td><b><?=e($item['name'])?></b></td><td><?=e($item['code'])?></td><td><b><?=e((new DateTimeImmutable($item['due_date']))->format('d/m/Y'))?></b></td><td><span class="badge f-<?=e(frequencyCode($item['frequency']))?>"><?=e(frequencyCode($item['frequency']))?> – <?=e(frequencyName($item['frequency']))?></span></td><td><span class="badge <?=$statusClass?> <?=($daysRemaining>0&&$daysRemaining<=2)?'status-alarm':''?>"><?=e($statusText)?></span>
+ <?php if(($item['qa_review']['status']??'')==='pending'):?><br><b>Pending QA Approval</b>
+ <?php elseif(($item['qa_review']['status']??'')==='returned'):?><br><b>Returned by QA</b><br><?=e($item['qa_review']['review']['comment'])?><?php endif;?>
+ </td><td><?php if(($item['qa_review']['status']??'')==='pending'):?>
+  <?php if($isQa && (int)$item['qa_review']['log']['user_id'] !== (int)$currentUser['id']):?>
+  <a class="btn" href="#qa-<?=e($item['qa_review']['submission_id'])?>" onclick="document.getElementById(this.hash.slice(1)).open=true">QA Approval</a>
+  <?php else:?><button type="button" disabled>QA Approval</button><?php endif;?>
+ <?php elseif($isQa):?>Awaiting Maintenance
+ <?php elseif($canSubmitPm):?><button onclick='openCompletion(<?=$item['id']?>,<?=$item['week']?>,<?=json_encode($item['frequency'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item['name'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item['code'],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Mark Complete</button><?php else:?><button class="btn secondary" onclick="openLogin()">Log In to Complete</button><?php endif;?></td></tr>
  <?php endforeach;?></tbody></table></div>
 </section>
 <?php elseif($view==='manage'):?>
 <section class="panel">
  <div class="toolbar">
+  <form method="get">
+   <input type="hidden" name="view" value="manage">
+   <label for="calendarYear"><b>Schedule Year</b></label>
+   <select id="calendarYear" name="year" onchange="this.form.submit()">
+   <?php foreach(PM_CALENDAR_YEARS as $yearOption):?><option value="<?=$yearOption?>" <?=$yearOption===$calendarYear?'selected':''?>><?=$yearOption?></option><?php endforeach;?>
+   </select>
+   <label for="calendarMonth"><b>Month</b></label>
+   <select id="calendarMonth" name="month" onchange="this.form.submit()">
+   <option value="" <?=$scheduleMonth===0?'selected':''?>>All months</option>
+   <?php for($m=1;$m<=12;$m++):?><option value="<?=$m?>" <?=$m===$scheduleMonth?'selected':''?>><?=e(date('F',mktime(0,0,0,$m,1)))?></option><?php endfor;?>
+   </select>
+   <noscript><button>View Schedule</button></noscript>
+  </form>
   <input id="search" class="search" placeholder="Search equipment name...">
   <select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select>
   <?php if(($currentUser['role']??'')==='admin'):?>
   <button onclick="openEquipment()">+ Add Equipment</button>
   <?php endif;?>
-  <button class="btn secondary" onclick="window.print()">Print / Save PDF</button>
+  <button class="btn secondary" onclick="printSchedule()">Print / Save PDF</button>
+  <button class="btn secondary" onclick="exportScheduleExcel()">Export Excel</button>
   <button class="btn secondary" onclick="exportCsv()">Export CSV</button>
   <?php if(($currentUser['role']??'')==='admin'):?>
   <form method="post" onsubmit="return confirm('Restore the original reference schedule? Completion logs and changes will be removed.')" style="margin-left:auto"><input type="hidden" name="action" value="reset_data"><button class="btn danger">Reset</button></form>
   <?php else:?><span class="badge f-M" style="margin-left:auto">Read-only schedule</span><?php endif;?>
  </div>
  <div class="legend"><span><i class="dot f-W"></i>W – Weekly</span><span><i class="dot f-M"></i>M – Monthly</span><span><i class="dot f-Q"></i>Q – Quarterly</span><span><i class="dot f-H"></i>H – Semi-annual</span><span><i class="dot f-A"></i>A – Annual</span><span>Green outline – Completed</span><span>Red underline – Overdue</span></div>
- <div class="table-wrap"><table id="scheduleTable" class="schedule-calendar"><thead>
-  <tr><th class="sticky calendar-fixed" rowspan="3">No.</th><th class="sticky2 calendar-fixed" rowspan="3">Equipment Name</th><th class="sticky3 calendar-fixed" rowspan="3">Equipment ID</th><?php foreach($calendarQuarters as $quarter):?><th class="calendar-quarter" colspan="<?=$quarter['span']?>"><?=e($quarter['label'])?></th><?php endforeach;?><?php if(($currentUser['role']??'')==='admin'):?><th class="calendar-fixed" rowspan="3">Actions</th><?php endif;?></tr>
+ <?php if ($scheduleMonth): ?>
+ <h2><?=e($monthTitle)?> PM Schedule</h2>
+ <p><b><?=array_sum($dailyPmCount)?></b> scheduled PMs · <b><?=max($dailyPmCount)?></b> machines on the busiest day. Daily counts cover all machines.</p>
+ <div class="table-wrap"><table id="scheduleTable" class="schedule-calendar monthly-schedule" data-filename="PM_Schedule_<?=e($firstDay->format('Y-m'))?>.csv">
+  <colgroup><col class="month-no-column"><col class="month-name-column"><col class="month-code-column"><col class="schedule-frequency-column"></colgroup>
+  <?php foreach ($monthWeekSpans as $week): ?><colgroup><col class="month-day-column" span="<?=$week['days']?>"></colgroup><?php endforeach; ?>
+  <thead>
+   <tr><th class="sticky calendar-fixed" scope="col" rowspan="2">No.</th><th class="sticky2 calendar-fixed" scope="col" rowspan="2">Equipment Name</th><th class="sticky3 calendar-fixed" scope="col" rowspan="2">Equipment ID</th><th class="schedule-frequency calendar-fixed" scope="col" rowspan="2">Frequency</th>
+    <?php foreach ($monthWeekSpans as $week): ?>
+    <th class="month-week" scope="colgroup" colspan="<?=$week['days']?>" title="<?=e($week['year'].' WW'.$week['week'])?>">WW<?=e($week['week'])?></th>
+    <?php endforeach; ?>
+   </tr>
+   <tr>
+    <?php foreach ($monthDays as $date => $day): ?>
+    <th class="month-day <?=$day->format('N')==='7'?'sunday':''?> <?=$date===date('Y-m-d')?'today':''?>" scope="col" data-week-label="<?=e($day->format('o').' WW'.$day->format('W'))?>" data-export-label="<?=e($date)?>" title="<?=e($day->format('l, d F Y'))?>"><?=e($day->format('d'))?><small><?=e($day->format('D'))?></small></th>
+    <?php endforeach; ?>
+   </tr>
+   <tr class="daily-count"><th class="sticky" colspan="4" scope="row">Machines scheduled</th>
+    <?php foreach ($dailyPmCount as $date => $count): ?>
+    <td class="<?=$count>3?'busy-day':''?>"><?=e((string)$count)?></td>
+    <?php endforeach; ?>
+   </tr>
+  </thead>
+  <tbody>
+   <?php foreach ($calendarMachines as $index => $eq): ?>
+   <tr data-code="<?=e(strtolower($eq['code']))?>" data-search="<?=e(strtolower($eq['name'].' '.$eq['code']))?>">
+    <td class="sticky"><?=$index+1?></td><td class="sticky2"><?=e($eq['name'])?></td><td class="sticky3"><?=e($eq['code'])?></td><td class="schedule-frequency"><?=e(implode('/',array_intersect(['W','M','Q','H','A'],$eq['schedule'])) ?: '—')?></td>
+    <?php foreach ($monthDays as $date => $day):
+        $pm = $monthOccurrences[$eq['id']][$date] ?? null;
+        $frequency = $pm['frequency'] ?? '';
+        $done = $pm && isset($monthCompleted[$pm['year']][$eq['id'].'-'.$pm['week']]);
+        $overdueFlag = $pm && !$done && $date < date('Y-m-d');
+    ?>
+    <td class="<?=$day->format('N')==='7'?'sunday':''?>" data-export-value="<?=e($frequency)?>">
+    <?php if ($pm): ?><span class="freq f-<?=e($frequency)?> <?=$done?'done':''?> <?=$overdueFlag?'overdue':''?>" title="<?=e(frequencyName($frequency).' · '.$day->format('d M Y'))?>"><?=e($frequency)?></span><?php endif; ?>
+    </td>
+    <?php endforeach; ?>
+   </tr>
+   <?php endforeach; ?>
+  </tbody>
+ </table></div>
+ <?php else: ?>
+ <div class="table-wrap"><table id="scheduleTable" class="schedule-calendar annual-schedule" data-filename="PM_Schedule_<?=$calendarYear?>.csv">
+  <colgroup><col class="annual-number"><col class="annual-name"><col class="annual-id"><col class="schedule-frequency-column"></colgroup>
+  <?php foreach($calendarQuarters as $quarter): ?><colgroup><col class="annual-week" span="<?=$quarter['span']?>"></colgroup><?php endforeach; ?>
+  <?php if($canConfigure): ?><colgroup><col class="annual-actions"></colgroup><?php endif; ?>
+  <thead>
+  <tr><th class="sticky calendar-fixed" rowspan="3">No.</th><th class="sticky2 calendar-fixed" rowspan="3">Equipment Name</th><th class="sticky3 calendar-fixed" rowspan="3">Equipment ID</th><th class="schedule-frequency calendar-fixed" rowspan="3">Frequency</th><?php foreach($calendarQuarters as $quarter):?><th class="calendar-quarter" colspan="<?=$quarter['span']?>"><?=e($quarter['label'])?></th><?php endforeach;?><?php if(($currentUser['role']??'')==='admin'):?><th class="calendar-fixed annual-actions" rowspan="3">Actions</th><?php endif;?></tr>
   <tr><?php foreach($calendarMonths as $month):?><th class="calendar-month" colspan="<?=$month['span']?>"><?=e($month['label'])?></th><?php endforeach;?></tr>
-  <tr><?php foreach($calendarWeeks as $calendar):$w=$calendar['week'];$workWeekEnd=$calendar['start']->modify('+5 days');?><th class="calendar-week <?=$w===$currentWeek?'today':''?>" title="WW<?=str_pad((string)$w,2,'0',STR_PAD_LEFT)?> working dates <?=e($calendar['start']->format('d M Y'))?> to <?=e($workWeekEnd->format('d M Y'))?>"><?=e(substr((string)$data['year'],-2).str_pad((string)$w,2,'0',STR_PAD_LEFT))?><small><?=e($calendar['start']->format('d'))?>–<?=e($workWeekEnd->format('d'))?></small></th><?php endforeach;?></tr>
+  <tr><?php foreach($calendarWeeks as $calendar):$w=$calendar['week'];$workWeekEnd=$calendar['start']->modify('+6 days');?><th data-export-label="WW<?=str_pad((string)$w,2,'0',STR_PAD_LEFT)?>" class="calendar-week <?=$w===$currentWeek?'today':''?>" title="WW<?=str_pad((string)$w,2,'0',STR_PAD_LEFT)?> coverage <?=e($calendar['start']->format('d M Y'))?> to <?=e($workWeekEnd->format('d M Y'))?>"><?=e(substr((string)$calendarYear,-2).str_pad((string)$w,2,'0',STR_PAD_LEFT))?><small><?=e($calendar['start']->format('d'))?>–<?=e($workWeekEnd->format('d'))?></small></th><?php endforeach;?></tr>
  </thead><tbody>
- <?php foreach($data['equipment'] as $index=>$eq):?>
-  <tr data-code="<?=e(strtolower($eq['code']))?>" data-search="<?=e(strtolower($eq['name'].' '.$eq['code']))?>"><td class="sticky"><?=$index+1?></td><td class="sticky2"><?=e($eq['name'])?></td><td class="sticky3"><?=e($eq['code'])?></td>
-  <?php foreach($eq['schedule'] as $i=>$freq):$week=$i+1;$key=$eq['id'].'-'.$week;$isDone=isset($completed[$key]);$isOverdue=$freq!==''&&!$isDone&&$week<$currentWeek&&(int)$data['year']<=(int)date('Y');?>
-   <?php $cellDueDate=(string)($eq['due_dates'][$i]??'');if($cellDueDate!=='')$cellDueDate=advanceToPreviousScheduleDay(new DateTimeImmutable($cellDueDate))->format('Y-m-d');$cellDateLabel=$cellDueDate!==''?(new DateTimeImmutable($cellDueDate))->format('d'):'';$cellTitle=frequencyName($freq).($cellDueDate!==''?' · Perform on '.(new DateTimeImmutable($cellDueDate))->format('d/m/Y'):'');$displayFreq=frequencyCode($freq);?><td><?php if(($currentUser['role']??'')==='admin'):?><button class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-id="<?=$eq['id']?>" data-week="<?=$week?>" data-freq="<?=e($freq)?>" data-code="<?=e($eq['code'])?>" data-name="<?=e($eq['name'])?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'+')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></button><?php else:?><span class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'–')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></span><?php endif;?></td>
+ <?php foreach($calendarMachines as $index=>$eq):?>
+  <tr data-code="<?=e(strtolower($eq['code']))?>" data-search="<?=e(strtolower($eq['name'].' '.$eq['code']))?>"><td class="sticky"><?=$index+1?></td><td class="sticky2"><?=e($eq['name'])?></td><td class="sticky3"><?=e($eq['code'])?></td><td class="schedule-frequency"><?=e(implode('/',array_intersect(['W','M','Q','H','A'],$eq['schedule'])) ?: '—')?></td>
+  <?php foreach($eq['schedule'] as $i=>$freq):$week=$i+1;$key=$eq['id'].'-'.$week;$isDone=isset($completed[$key]);$isOverdue=$freq!==''&&!$isDone&&!empty($eq['due_dates'][$i])&&$eq['due_dates'][$i]<date('Y-m-d');?>
+   <?php $cellDueDate=(string)($eq['due_dates'][$i]??'');if($cellDueDate!=='')$cellDueDate=advanceToPreviousScheduleDay(new DateTimeImmutable($cellDueDate))->format('Y-m-d');$cellDateLabel=$cellDueDate!==''?(new DateTimeImmutable($cellDueDate))->format('d'):'';$cellTitle=frequencyName($freq).($cellDueDate!==''?' · Perform on '.(new DateTimeImmutable($cellDueDate))->format('d/m/Y'):'');$displayFreq=frequencyCode($freq);?><td><?php if(($currentUser['role']??'')==='admin'):?><button class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-id="<?=$eq['id']?>" data-week="<?=$week?>" data-freq="<?=e($freq)?>" data-due-date="<?=e($cellDueDate)?>" data-code="<?=e($eq['code'])?>" data-name="<?=e($eq['name'])?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'+')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></button><?php else:?><span data-freq="<?=e($freq)?>" class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-due-date="<?=e($cellDueDate)?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'–')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></span><?php endif;?></td>
   <?php endforeach;?>
-  <?php if(($currentUser['role']??'')==='admin'):?><td><div class="actions"><button class="small" onclick='openEquipment(<?=json_encode($eq,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this equipment?')"><input type="hidden" name="action" value="delete_equipment"><input type="hidden" name="id" value="<?=$eq['id']?>"><button class="small btn danger">Delete</button></form></div></td><?php endif;?></tr>
+  <?php if(($currentUser['role']??'')==='admin'):?><td class="annual-actions"><div class="actions"><button class="small" onclick='openEquipment(<?=json_encode($eq,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this equipment?')"><input type="hidden" name="action" value="delete_equipment"><input type="hidden" name="id" value="<?=$eq['id']?>"><button class="small btn danger">Delete</button></form></div></td><?php endif;?></tr>
  <?php endforeach;?></tbody></table></div>
+ <?php endif; ?>
 </section>
 <?php elseif($view==='records'):?>
 <section class="panel">
  <h2 style="margin-top:0">Machine PM Records</h2>
- <form method="get" class="toolbar"><input type="hidden" name="view" value="records"><label for="recordEquipment"><b>Equipment ID</b></label><select id="recordEquipment" name="equipment_id" required><option value="">Select Equipment ID</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=$filterEq['id']?>" <?=$recordEquipmentId===(int)$filterEq['id']?'selected':''?>><?=e($filterEq['code'].' — '.$filterEq['name'])?></option><?php endforeach;?></select><label for="recordWorkWeek"><b>Work Week (WW)</b></label><select id="recordWorkWeek" name="record_ww" required><option value="">Select Work Week</option><?php for($recordWeekOption=1;$recordWeekOption<=52;$recordWeekOption++):$recordWeekStart=(new DateTimeImmutable())->setISODate((int)$data['year'],$recordWeekOption);$recordWeekEnd=$recordWeekStart->modify('+5 days');?><option value="<?=$recordWeekOption?>" <?=$recordWorkWeek===$recordWeekOption?'selected':''?>>WW<?=str_pad((string)$recordWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($recordWeekStart->format('M d'))?>–<?=e($recordWeekEnd->format('M d'))?></option><?php endfor;?></select><button>Search PM Records</button><?php if($recordEquipment && $recordWorkWeek>0 && $recordLogs):?><button type="button" class="btn secondary" onclick="printAllRecords()">Export Filtered PDF</button><?php endif;?></form>
+ <form method="get" class="toolbar"><input type="hidden" name="view" value="records"><input type="hidden" name="year" value="<?=$calendarYear?>"><label for="recordEquipment"><b>Equipment ID</b></label><select id="recordEquipment" name="equipment_id" required><option value="">Select Equipment ID</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=$filterEq['id']?>" <?=$recordEquipmentId===(int)$filterEq['id']?'selected':''?>><?=e($filterEq['code'].' — '.$filterEq['name'])?></option><?php endforeach;?></select><label for="recordWorkWeek"><b>Work Week (WW)</b></label><select id="recordWorkWeek" name="record_ww" required><option value="">Select Work Week</option><?php for($recordWeekOption=1;$recordWeekOption<=$weekCount;$recordWeekOption++):$recordWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$recordWeekOption);$recordWeekEnd=$recordWeekStart->modify('+5 days');?><option value="<?=$recordWeekOption?>" <?=$recordWorkWeek===$recordWeekOption?'selected':''?>>WW<?=str_pad((string)$recordWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($recordWeekStart->format('M d'))?>–<?=e($recordWeekEnd->format('M d'))?></option><?php endfor;?></select><button>Search PM Records</button><?php if($recordEquipment && $recordWorkWeek>0 && $recordLogs):?><button type="button" class="btn secondary" onclick="printAllRecords()">Export Filtered PDF</button><?php endif;?></form>
  <?php if(!$recordSearchSubmitted):?><p>Select an Equipment ID and Work Week (WW) to display its completed PM record and checklist.</p>
  <?php elseif($recordEquipmentId<=0 || $recordWorkWeek<=0):?><div class="flash">Please select both Equipment ID and Work Week (WW).</div>
  <?php elseif(!$recordEquipment):?><div class="flash">Please select a valid Equipment ID.</div>
  <?php elseif(!$recordLogs):?><div class="flash">No completed PM record was found for <?=e($recordEquipment['code'])?> in WW<?=str_pad((string)$recordWorkWeek,2,'0',STR_PAD_LEFT)?>.</div>
  <?php else:?><p><b><?=e($recordEquipment['code'])?></b> — <?=e($recordEquipment['name'])?> · WW<?=str_pad((string)$recordWorkWeek,2,'0',STR_PAD_LEFT)?> · <?=count($recordLogs)?> completed record(s)</p>
  <div id="recordResults">
- <?php foreach($recordLogs as $recordNo=>$log):$checklist=is_array($log['checklist']??null)?$log['checklist']:[];$sheetId='recordSheet'.$recordNo;?>
+ <?php foreach($recordLogs as $recordNo=>$log):$checklist=is_array($log['checklist']??null)?$log['checklist']:[];$sheetId='recordSheet'.$recordNo; $callbackKey=callbackReviewKey($log); $callbackReview=$data['qa_reviews'][$callbackKey]??null;?>
   <article class="record-sheet" id="<?=e($sheetId)?>" style="border:1px solid #dfd2d3;border-radius:9px;padding:16px;margin:14px 0;background:#fff">
-   <div class="toolbar record-actions"><div><h3 style="margin:0 0 5px"><?=e($recordEquipment['code'])?> — PM Completion Log Sheet</h3><span>WW<?=str_pad((string)($log['week']??''),2,'0',STR_PAD_LEFT)?> · <?=e(frequencyName((string)($log['frequency']??'')))?></span></div><button type="button" class="btn" style="margin-left:auto" onclick='openCallback(<?=json_encode(['record_index'=>(int)$log['_record_index'],'equipment_id'=>(int)$recordEquipment['id'],'equipment_code'=>$recordEquipment['code'],'equipment_name'=>$recordEquipment['name'],'week'=>(int)($log['week']??0),'frequency'=>(string)($log['frequency']??''),'checklist'=>$checklist,'last_callback_action'=>(string)($log['last_callback_action']??'')],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Callback</button><button type="button" class="btn secondary" onclick="printRecord('<?=e($sheetId)?>')">Export PDF</button></div>
-   <div class="record-meta"><div><b>Machine</b><br><?=e($recordEquipment['name'])?></div><div><b>Equipment ID</b><br><?=e($recordEquipment['code'])?></div><div><b>Completion Date</b><br><?=e(!empty($log['completed_on'])?(new DateTimeImmutable($log['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($log['frequency']??'')).' – '.frequencyName((string)($log['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($log['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($log['created_at'])?date('d/m/Y H:i:s',strtotime($log['created_at'])):'—')?></div><div><b>Reference Document #</b><br>FF ASM 10</div><div><b>Overall Remarks</b><br><?=e((string)($log['remarks']??'—'))?></div></div>
+   <div class="toolbar record-actions"><div><h3 style="margin:0 0 5px"><?=e($recordEquipment['code'])?> — PM Completion Log Sheet</h3><span>WW<?=str_pad((string)($log['week']??''),2,'0',STR_PAD_LEFT)?> · <?=e(frequencyName((string)($log['frequency']??'')))?></span></div>
+   <?php if (($callbackReview['status'] ?? '') === 'pending'): ?>
+   <b style="margin-left:auto">Callback Pending QA Approval</b>
+   <?php elseif ($checklist && $canSubmitPm): ?>
+   <?php if (($callbackReview['status'] ?? '') === 'returned'): ?><span>Callback returned by QA · <?=e($callbackReview['review']['comment'])?></span><?php endif; ?>
+   <button type="button" class="btn" style="margin-left:auto" onclick='openCallback(<?=json_encode(['record_index'=>(int)$log['_record_index'],'callback_key'=>$callbackKey,'callback_version'=>count($log['callback_history']??[]),'requires_qa'=>$qaRules['callback']||$callbackReview!==null,'equipment_id'=>(int)$recordEquipment['id'],'equipment_code'=>$recordEquipment['code'],'equipment_name'=>$recordEquipment['name'],'week'=>(int)($log['week']??0),'frequency'=>(string)($log['frequency']??''),'checklist'=>$checklist,'last_callback_action'=>(string)($log['last_callback_action']??'')],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Callback</button><?php endif; ?><button type="button" class="btn secondary" onclick="printRecord('<?=e($sheetId)?>')">Export PDF</button></div>
+   <div class="record-meta"><div><b>Machine</b><br><?=e($recordEquipment['name'])?></div><div><b>Equipment ID</b><br><?=e($recordEquipment['code'])?></div><div><b><?=isset($log['qa_approval'])?'PM Work Date':'Completion Date'?></b><br><?=e(!empty($log['completed_on'])?(new DateTimeImmutable($log['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($log['frequency']??'')).' – '.frequencyName((string)($log['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($log['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($log['created_at'])?date('d/m/Y H:i:s',strtotime($log['created_at'])):'—')?></div><div><b>Reference Document #</b><br>FF ASM 10</div><div><b>Overall Remarks</b><br><?=e((string)($log['remarks']??'—'))?></div></div>
+   <?php if (isset($log['qa_approval'])): $qa = $log['qa_approval']; ?>
+   <div class="record-meta">
+    <div><b>Scheduled Due Date</b><br><?=e(date('d/m/Y', strtotime($log['qa_due_date'])))?></div>
+    <div><b>QA Approved By</b><br><?=e($qa['reviewer'])?></div>
+    <div><b>QA Approval / Final Completion (IST)</b><br><?=e(date('d/m/Y H:i:s', strtotime($qa['reviewed_at'])))?></div>
+    <div><b>QA Remarks</b><br><?=e($qa['comment'] ?: '—')?></div>
+   </div>
+   <?php endif; ?>
    <?php if($checklist):?><h4>Completed Checklist</h4><div class="table-wrap" style="max-height:none"><table class="due-table record-checklist" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($checklist as $check):?><tr><td><?=e((string)($check['no']??''))?></td><td><b><?=e((string)($check['item']??''))?></b></td><td><span class="badge <?=($check['result']??'')==='NG'?'status-due':'status-done'?>"><?=e((string)($check['result']??''))?></span></td><td style="white-space:normal;min-width:220px"><?=e((string)($check['remarks']??''))?></td></tr><?php endforeach;?></tbody></table></div>
    <?php else:?><p><i>This completion was recorded without an equipment checklist.</i></p><?php endif;?>
-   <?php $callbackHistory=is_array($log['callback_history']??null)?$log['callback_history']:[];if($callbackHistory):?><h4>Callback History</h4><div class="table-wrap" style="max-height:none"><table class="due-table" style="min-width:700px"><thead><tr><th>Callback</th><th>Date and Time (IST)</th><th>Updated By</th><th>Action Performed / Remarks</th></tr></thead><tbody><?php foreach($callbackHistory as $callback):?><tr><td>#<?=e((string)($callback['callback_no']??''))?></td><td><?=e(!empty($callback['updated_at'])?date('d/m/Y H:i:s',strtotime($callback['updated_at'])):'—')?></td><td><?=e((string)($callback['updated_by']??'—'))?></td><td style="white-space:normal;min-width:300px"><?=e((string)($callback['action_remarks']??'—'))?></td></tr><?php endforeach;?></tbody></table></div><?php endif;?>
+   <?php $callbackHistory=is_array($log['callback_history']??null)?$log['callback_history']:[];if($callbackHistory):?><h4>Callback History</h4><div class="table-wrap" style="max-height:none"><table class="due-table" style="min-width:700px"><thead><tr><th>Callback</th><th>Date and Time (IST)</th><th>Updated By</th><th>Action Performed / Remarks</th></tr></thead><tbody><?php foreach($callbackHistory as $callback):?><tr><td>#<?=e((string)($callback['callback_no']??''))?></td><td><?=e(!empty($callback['updated_at'])?date('d/m/Y H:i:s',strtotime($callback['updated_at'])):'—')?></td><td><?=e((string)($callback['updated_by']??'—'))?></td><td style="white-space:normal;min-width:300px"><?=e((string)($callback['action_remarks']??'—'))?>
+   <?php if (isset($callback['qa_approval'])): $callbackQa=$callback['qa_approval']; ?>
+   <br><b>QA approved by</b> <?=e($callbackQa['reviewer'])?> · <?=e(date('d/m/Y H:i:s',strtotime($callbackQa['reviewed_at'])))?> IST
+   <?php if ($callbackQa['comment'] !== ''): ?><br><?=e($callbackQa['comment'])?><?php endif; ?>
+   <?php endif; ?></td></tr><?php endforeach;?></tbody></table></div><?php endif;?>
   </article>
  <?php endforeach;?></div><?php endif;?>
 </section>
@@ -1569,21 +2407,73 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php elseif($view==='checklists'):?>
 <section class="panel">
  <h2 style="margin-top:0">Blank PM Checklist Library</h2><p>Create one checklist per Model Number. Every Machine ID with that model will automatically use the same checklist.</p>
- <form method="get" class="toolbar"><input type="hidden" name="view" value="checklists"><label><b>View Checklist by Model Number</b> <select name="model_number" onchange="this.form.submit()"><option value="">Select Model Number</option><?php foreach($auxModelNumbers as $option):?><option value="<?=e($option)?>" <?=$checklistModelNumber===$option?'selected':''?>><?=e($option)?></option><?php endforeach;?></select></label></form>
- <form method="post" class="toolbar"><input type="hidden" name="action" value="create_checklist_template"><label><b>Model Number</b> <select name="model_number" required><option value="">Select enrolled Model Number</option><?php foreach($auxModelNumbers as $option):?><option value="<?=e($option)?>"><?=e($option)?></option><?php endforeach;?></select></label><button>Create Model Checklist</button></form>
+ <?php foreach (['view'=>'View Checklist','create'=>'Create Checklist'] as $mode => $label):
+     $viewing=$mode==='view';
+     $selectedCategory=$viewing?(string)($_GET['checklist_category']??''):'';
+     $selectedMachine=$viewing?(string)($_GET['checklist_machine']??''):'';
+ ?>
+ <h3><?=e($label)?></h3>
+ <form method="<?=$viewing?'get':'post'?>" class="toolbar checklist-selection">
+  <?php if ($viewing): ?><input type="hidden" name="view" value="checklists">
+  <?php else: ?><input type="hidden" name="action" value="create_checklist_template"><?php endif; ?>
+  <label class="field">Category
+   <select name="checklist_category">
+    <option value="">All categories</option>
+    <?php foreach($auxCategories as $option): ?><option value="<?=e($option)?>" <?=$selectedCategory===$option?'selected':''?>><?=e($option)?></option><?php endforeach; ?>
+   </select>
+  </label>
+  <label class="field">Machine Name
+   <select name="checklist_machine">
+    <option value="">All machines</option>
+    <?php foreach($auxMachineNames as $option): ?><option value="<?=e($option)?>" <?=$selectedMachine===$option?'selected':''?>><?=e($option)?></option><?php endforeach; ?>
+   </select>
+  </label>
+  <label class="field">Model Number
+   <select name="model_number" required>
+    <option value="">Select model</option>
+    <?php foreach($auxModelNumbers as $option): ?><option value="<?=e($option)?>" <?=$viewing&&$checklistModelNumber===$option?'selected':''?>><?=e($option)?></option><?php endforeach; ?>
+   </select>
+  </label>
+  <button style="align-self:end"><?=$viewing?'View Checklist':'Create Model Checklist'?></button>
+ </form>
+ <?php endforeach; ?>
+ <script>
+  (() => {
+   const equipment = <?=json_encode($checklistSelectOptions, JSON_HEX_TAG|JSON_INVALID_UTF8_SUBSTITUTE)?>;
+   const compare = (a,b) => a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'});
+   for(const form of document.querySelectorAll('.checklist-selection')){
+    const {checklist_category:category,checklist_machine:machine,model_number:model}=form.elements;
+    function update(select,choices){
+     const selected=select.value;
+     const values=[...new Set(choices.filter(Boolean))].sort(compare);
+     select.replaceChildren(select.options[0],...values.map(value=>new Option(value,value)));
+     select.value=values.includes(selected)?selected:'';
+    }
+    function filter(){
+     const categoryMatches=equipment.filter(row=>!category.value||row.category===category.value);
+     update(machine,categoryMatches.map(row=>row.machine));
+     const machineMatches=categoryMatches.filter(row=>!machine.value||row.machine===machine.value);
+     update(model,machineMatches.map(row=>row.model));
+    }
+    category.addEventListener('change',filter);
+    machine.addEventListener('change',filter);
+    filter();
+   }
+  })();
+ </script>
  <?php $templatesToShow=$selectedChecklistTemplate?[$selectedChecklistTemplate]:[]; if($checklistModelNumber==='' ):?><div class="flash">Select a Model Number to display its PM checklist.</div><?php elseif(!$templatesToShow):?><div class="flash">No checklist has been created for model <?=e($checklistModelNumber)?>.</div><?php endif;?>
  <?php foreach($templatesToShow as $template):?><article class="record-sheet checklist-template" id="template<?=(int)$template['id']?>" style="border:1px solid #dfd2d3;border-radius:9px;padding:16px;margin:14px 0"><div class="toolbar"><div><h3 style="margin:0">Model: <?=e($template['model_number'])?></h3><small>Shared Blank PM Checklist · <?=count($template['items']??[])?> item(s)</small></div><button type="button" style="margin-left:auto" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>+ Add Check Item</button><button type="button" class="btn secondary" onclick="printBlankChecklist('template<?=(int)$template['id']?>')">Export Blank PDF</button><form method="post" onsubmit="return confirm('Delete this entire checklist template?')"><input type="hidden" name="action" value="delete_checklist_template"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><button class="btn danger">Delete Checklist</button></form></div><div class="table-wrap" style="max-height:none"><table class="due-table blank-checklist-table"><colgroup><col style="width:5%"><col style="width:67%"><col style="width:13%"><col style="width:15%"></colgroup><thead><tr><th>No.</th><th>Check Item</th><th>Applicable Frequencies</th><th>Action</th></tr></thead><tbody><?php foreach(($template['items']??[]) as $itemNo=>$item):?><tr><td><?=$itemNo+1?></td><td><b><?=e($item['check_item'])?></b></td><td><?=e(implode(', ',$item['frequencies']??[]))?></td><td><div class="actions"><button type="button" class="small" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this checklist item?')"><input type="hidden" name="action" value="delete_checklist_item"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><input type="hidden" name="item_id" value="<?=(int)$item['id']?>"><button class="small btn danger">Delete</button></form></div></td></tr><?php endforeach;?><?php if(empty($template['items'])):?><tr><td colspan="4">Blank checklist — add the first check item.</td></tr><?php endif;?></tbody></table></div></article><?php endforeach;?>
 </section>
 <?php elseif($view==='kpi'):?>
 <section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">PM KPI</h2><span>Administrator-only performance summary · Goal: ZERO overdue and ZERO callback</span></div><form method="get" class="toolbar" style="margin-left:auto;margin-bottom:0"><input type="hidden" name="view" value="kpi"><label><b>Frequency</b> <select name="kpi_frequency"><option value="" <?=$kpiFrequency===''?'selected':''?>>All Frequencies</option><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $code=>$label):?><option value="<?=$code?>" <?=$kpiFrequency===$code?'selected':''?>><?=$code?> – <?=$label?></option><?php endforeach;?></select></label><label><b>Start WW</b> <select name="kpi_start_ww"><?php for($kpiWeekOption=1;$kpiWeekOption<=52;$kpiWeekOption++):$kpiWeekStart=(new DateTimeImmutable())->setISODate((int)$data['year'],$kpiWeekOption);?><option value="<?=$kpiWeekOption?>" <?=$kpiStartWeek===$kpiWeekOption?'selected':''?>>WW<?=str_pad((string)$kpiWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($kpiWeekStart->format('M d'))?></option><?php endfor;?></select></label><label><b>Trend Monitoring</b> <select name="kpi_trend_period"><option value="monthly" <?=$kpiTrendPeriod==='monthly'?'selected':''?>>Monthly</option><option value="quarterly" <?=$kpiTrendPeriod==='quarterly'?'selected':''?>>Quarterly</option></select></label><button>Apply Filter</button><a class="btn secondary" href="?view=kpi">Reset</a></form></div>
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">PM KPI</h2><span>Administrator-only performance summary · Goal: ZERO overdue and ZERO callback</span></div><form method="get" class="toolbar" style="margin-left:auto;margin-bottom:0"><input type="hidden" name="view" value="kpi"><input type="hidden" name="year" value="<?=$calendarYear?>"><label><b>Frequency</b> <select name="kpi_frequency"><option value="" <?=$kpiFrequency===''?'selected':''?>>All Frequencies</option><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $code=>$label):?><option value="<?=$code?>" <?=$kpiFrequency===$code?'selected':''?>><?=$code?> – <?=$label?></option><?php endforeach;?></select></label><label><b>Start WW</b> <select name="kpi_start_ww"><?php for($kpiWeekOption=1;$kpiWeekOption<=52;$kpiWeekOption++):$kpiWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$kpiWeekOption);?><option value="<?=$kpiWeekOption?>" <?=$kpiStartWeek===$kpiWeekOption?'selected':''?>>WW<?=str_pad((string)$kpiWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($kpiWeekStart->format('M d'))?></option><?php endfor;?></select></label><label><b>Trend Monitoring</b> <select name="kpi_trend_period"><option value="monthly" <?=$kpiTrendPeriod==='monthly'?'selected':''?>>Monthly</option><option value="quarterly" <?=$kpiTrendPeriod==='quarterly'?'selected':''?>>Quarterly</option></select></label><button>Apply Filter</button><a class="btn secondary" href="?view=kpi&year=<?=$calendarYear?>">Reset</a></form></div>
 </section>
 <section class="cards" style="margin-top:16px">
  <div class="card"><span>Total Overdue PM</span><b style="color:var(--red)"><?=count($kpiOverdueItems)?></b><small>Goal: 0</small></div>
  <div class="card"><span>Total Callbacks</span><b style="color:#e9820b"><?=count($kpiCallbackItems)?></b><small>Goal: 0</small></div>
 </section>
 <section class="panel" style="margin-top:16px">
- <h3 style="margin:0 0 4px"><?=e(ucfirst($kpiTrendPeriod))?> Trend — <?=e((string)$data['year'])?></h3><p style="margin-top:0">Monitoring coverage starts from WW<?=str_pad((string)$kpiStartWeek,2,'0',STR_PAD_LEFT)?> (<?=e($kpiStartDate->format('M d, Y'))?>).</p>
+ <h3 style="margin:0 0 4px"><?=e(ucfirst($kpiTrendPeriod))?> Trend — <?=e((string)$calendarYear)?></h3><p style="margin-top:0">Monitoring coverage starts from WW<?=str_pad((string)$kpiStartWeek,2,'0',STR_PAD_LEFT)?> (<?=e($kpiStartDate->format('M d, Y'))?>).</p>
  <div style="overflow-x:auto"><svg viewBox="0 0 1020 285" role="img" aria-label="<?=e(ucfirst($kpiTrendPeriod))?> overdue and callback trend with zero goal" style="display:block;width:100%;min-width:760px;height:auto;background:#fff;border:1px solid #dfd2d3;border-radius:8px">
   <?php for($grid=0;$grid<=4;$grid++):$gridY=50+($grid*46.25);$gridValue=(int)round($kpiTrendMax*(1-$grid/4));?><line x1="55" y1="<?=$gridY?>" x2="955" y2="<?=$gridY?>" stroke="#eadfe0"/><text x="43" y="<?=$gridY+4?>" text-anchor="end" font-size="11" fill="#705b5d"><?=$gridValue?></text><?php endfor;?>
   <line x1="55" y1="235" x2="955" y2="235" stroke="#16814d" stroke-width="3" stroke-dasharray="7 5"/>
@@ -1598,6 +2488,117 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php elseif($view==='profile'):?>
 <section class="panel"><h2>My Profile</h2><div style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap"><?php if(!empty($currentUser['photo'])):?><img class="approval-photo" style="width:120px;height:120px" src="<?=e($currentUser['photo'])?>" alt="Profile photo"><?php endif;?><form method="post" enctype="multipart/form-data" class="grid" style="max-width:720px;flex:1"><input type="hidden" name="action" value="update_profile"><label class="field">Name<input value="<?=e($currentUser['name'])?>" readonly></label><label class="field">Employee No.<input value="<?=e($currentUser['employee_no'])?>" readonly></label><label class="field">Designation<input value="<?=e($currentUser['designation'])?>" readonly></label><label class="field">Email Address<input type="email" name="email" value="<?=e((string)($currentUser['email']??''))?>" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" <?=!empty($currentUser['email_notifications'])?'checked':''?>> Receive PM due email notifications</span></label><label class="field full">Upload New Profile Photo<input type="file" name="profile_photo" accept="image/jpeg,image/png,image/webp"><small>Leave blank to keep the current photo. Maximum 2 MB.</small></label><span></span><button>Update Profile</button></form></div></section>
 <section class="panel" style="margin-top:16px"><h2>Change My Password</h2><form method="post" class="grid" style="max-width:720px"><input type="hidden" name="action" value="change_own_password"><label class="field full">Current Password<input type="password" name="current_password" required></label><label class="field">New Password<input type="password" name="new_password" minlength="8" required></label><label class="field">Confirm New Password<input type="password" name="confirm_password" minlength="8" required></label><span></span><button>Change Password</button></form></section>
+<?php elseif($view==='procedure'):
+ $procedures = $data['procedures'] ?? [];
+ uasort($procedures, fn($a,$b) => strnatcasecmp($a['title'].' '.$a['machine'], $b['title'].' '.$b['machine']));
+ $selectedProcedure = (string)($_GET['procedure'] ?? '');
+ $procedure = $procedures[$selectedProcedure] ?? null;
+ $editing = $canConfigure && $procedure && ($_GET['edit'] ?? '') === '1';
+ $draft = $editing ? $procedure : [];
+ $equipmentOptions = $canConfigure ? procedureEquipmentOptions($data) : [];
+ $selectedEquipment = $equipmentOptions[(int)($draft['aux_id'] ?? 0)] ?? $draft;
+ $procedureFields = ['category'=>'Category', 'machine'=>'Machine Name', 'model'=>'Model'];
+?>
+<section class="panel">
+ <h2>Procedure</h2>
+ <?php if (!$procedures): ?><p>No procedures have been enrolled.</p><?php else: ?>
+ <form method="get" class="toolbar">
+  <input type="hidden" name="view" value="procedure"><input type="hidden" name="year" value="<?=$calendarYear?>">
+  <label for="procedureSelect"><b>Select a procedure</b></label>
+  <select name="procedure" id="procedureSelect" onchange="this.form.submit()">
+   <option value="">Choose a procedure</option>
+   <?php foreach ($procedures as $id => $item): ?>
+   <option value="<?=e((string)$id)?>" <?=$id===$selectedProcedure?'selected':''?>><?=e($item['title'].' · '.$item['model'].' · '.$item['machine'].' · '.$item['category'])?></option>
+   <?php endforeach; ?>
+  </select>
+  <noscript><button>Show procedure</button></noscript>
+ </form>
+ <?php endif; ?>
+ <?php if ($procedure): ?>
+ <h3><?=e($procedure['title'])?></h3>
+ <div class="record-meta">
+  <div><b>Model</b><br><?=e($procedure['model'])?></div>
+  <div><b>Machine Name</b><br><?=e($procedure['machine'])?></div>
+  <div><b>Category</b><br><?=e($procedure['category'])?></div>
+  <?php if (!empty($procedure['code'])): ?><div><b>Machine ID</b><br><?=e($procedure['code'])?></div><?php endif; ?>
+ </div>
+ <div class="toolbar">
+  <a class="btn" href="?procedure_pdf=<?=e($selectedProcedure)?>" target="_blank" rel="noopener">View Procedure</a>
+  <a class="btn secondary" href="?procedure_pdf=<?=e($selectedProcedure)?>&amp;download=1">Download PDF</a>
+  <?php if ($canConfigure): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?>&amp;edit=1#procedureEditor">Edit</a><?php endif; ?>
+ </div>
+ <?php endif; ?>
+ <?php if ($canConfigure): ?>
+ <div id="procedureEditor">
+  <h3><?=$editing ? 'Edit Procedure' : 'Enroll Procedure'?></h3>
+  <form method="post" action="?view=procedure&amp;year=<?=$calendarYear?>" enctype="multipart/form-data" class="grid" style="max-width:800px">
+   <input type="hidden" name="action" value="save_procedure">
+   <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
+   <input type="hidden" name="procedure_id" value="<?=$editing ? e($selectedProcedure) : ''?>">
+   <input type="hidden" name="edit_token" value="<?=e($draft['edit_token']??'')?>">
+   <label class="field full">Procedure Title<input name="title" maxlength="180" required value="<?=e($draft['title']??'')?>"></label>
+   <?php foreach ($procedureFields as $field => $label):
+       $values = array_unique(array_column($equipmentOptions, $field));
+       natcasesort($values);
+       $selectedValue = $selectedEquipment[$field] ?? '';
+   ?>
+   <label class="field"><?=e($label)?>
+    <select name="<?=e($field)?>" data-procedure-field="<?=e($field)?>" required>
+     <option value="">Select <?=e($label)?></option>
+     <?php foreach ($values as $value): ?>
+     <option value="<?=e($value)?>" <?=$value===$selectedValue?'selected':''?>><?=e($value)?></option>
+     <?php endforeach; ?>
+    </select>
+   </label>
+   <?php endforeach; ?>
+   <?php if (!$equipmentOptions): ?><small class="full">Complete the machine name, model and category in Equipment / Aux Information first.</small><?php endif; ?>
+   <label class="field full"><?=$editing ? 'Replacement PDF (optional)' : 'Procedure PDF'?>
+    <input type="file" name="procedure_pdf" accept=".pdf,application/pdf" <?=$editing ? '' : 'required'?>>
+    <small>Maximum 10 MB, subject to the host upload limit.</small>
+   </label>
+   <?php if ($editing): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?>">Cancel Edit</a><?php endif; ?>
+   <button><?=$editing ? 'Save Revision' : 'Enroll Procedure'?></button>
+  </form>
+  <script>
+   (() => {
+    const options = <?=json_encode(array_values($equipmentOptions), JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_INVALID_UTF8_SUBSTITUTE)?>;
+    const [category, machine, model] = document.querySelectorAll('#procedureEditor [data-procedure-field]');
+    function setOptions(select, choices, enabled) {
+     const selected = select.value;
+     const placeholder = select.options[0];
+     const values = [...new Set(choices)].sort((a,b) => a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}));
+     select.replaceChildren(placeholder, ...values.map(value => new Option(value, value)));
+     select.value = values.includes(selected) ? selected : '';
+     select.disabled = !enabled;
+    }
+    function updateChoices() {
+     const categoryOptions = options.filter(option => option.category === category.value);
+     setOptions(machine, categoryOptions.map(option => option.machine), category.value !== '');
+     const machineOptions = categoryOptions.filter(option => option.machine === machine.value);
+     setOptions(model, machineOptions.map(option => option.model), machine.value !== '');
+    }
+    category.addEventListener('change', updateChoices);
+    machine.addEventListener('change', updateChoices);
+    updateChoices();
+   })();
+  </script>
+ </div>
+ <?php endif; ?>
+</section>
+<?php elseif($view==='configuration'):?>
+<section class="panel" style="margin-top:16px" id="qa-settings">
+ <h2>System Configuration</h2>
+ <h3>QA Approval Settings</h3>
+ <form method="post">
+  <input type="hidden" name="action" value="save_qa_rules">
+  <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
+  <p>Require QA approval for the selected items.</p>
+  <?php foreach (QA_RULE_LABELS as $rule => $label): ?>
+  <p><label><input type="checkbox" name="qa_rules[<?=e($rule)?>]" value="1" <?=$qaRules[$rule] ? 'checked' : ''?>> <?=e($label)?></label></p>
+  <?php endforeach; ?>
+  <button>Save QA Settings</button>
+ </form>
+</section>
 <?php else:?>
 <section class="panel"><h2>PM Email Notifications</h2><p>Automatic due-list emails are sent to approved employees who have a valid email address and enabled notifications, when PM items are due within 2 days or overdue.</p><div style="display:flex;gap:12px;flex-wrap:wrap"><form method="post"><input type="hidden" name="action" value="send_test_email"><button class="btn secondary">Send Brevo API Test Email to Admin</button></form><form method="post"><input type="hidden" name="action" value="send_due_email"><button>Send Due Email Now</button></form></div><small>SMTP test recipient: <?=e((string)($currentUser['email']??'No Admin email set — update My Profile first'))?>. The SMTP test works even when there are no due PM items.</small></section>
 <section class="panel" style="margin-top:16px"><h2>User Enrollment Approval and Accounts</h2><div class="table-wrap" style="max-height:none"><table class="due-table"><thead><tr><th>Photo</th><th>Name</th><th>Employee No.</th><th>Email</th><th>Notify</th><th>Designation</th><th>Requested</th><th>Status</th><th>Approval / Password Reset</th></tr></thead><tbody>
@@ -1609,11 +2610,14 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 
 <?php if(($currentUser['role']??'')==='admin'):?><div class="modal" id="auxModal"><div class="modal-box" style="width:min(900px,96vw);max-height:92vh;overflow:auto"><h2 id="auxTitle">Add Equipment / Aux Information</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_aux_information"><input type="hidden" name="id" id="auxId" value="0"><?php foreach($data['aux_headers'] as $fieldIndex=>$header):?><label class="field <?=in_array($fieldIndex,[1,3,8],true)?'full':''?>"><?=e((string)$header)?><input name="values[<?=$fieldIndex?>]" id="auxField<?=$fieldIndex?>" <?=in_array($fieldIndex,[0,4],true)?'autocomplete="off"':''?>></label><?php endforeach;?><button type="button" class="btn secondary" onclick="closeModal('auxModal')">Cancel</button><button>Save Information</button></form></div></div><?php endif;?>
 <?php if(($currentUser['role']??'')==='admin'):?><div class="modal" id="checklistItemModal"><div class="modal-box" style="width:min(760px,96vw)"><h2 id="checklistItemTitle">Add Checklist Item</h2><p id="checklistModelLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="save_checklist_item"><input type="hidden" name="template_id" id="checklistTemplateId"><input type="hidden" name="item_id" id="checklistItemId" value="0"><label class="field full">Check Item<input name="check_item" id="checklistItemName" required></label><fieldset class="field full"><legend><b>Applicable Frequencies</b></legend><div class="frequency-choices"><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $frequency=>$label):?><label><input class="checklist-frequency" type="checkbox" name="frequencies[]" value="<?=$frequency?>"> <?=frequencyCode($frequency)?> – <?=$label?></label><?php endforeach;?></div></fieldset><button type="button" class="btn secondary" onclick="closeModal('checklistItemModal')">Cancel</button><button>Save Checklist Item</button></form></div></div><?php endif;?>
-<div class="modal" id="equipmentModal"><div class="modal-box"><h2 id="eqTitle">Add Equipment</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_equipment"><input type="hidden" name="id" id="eqId" value="0"><label class="field full">Equipment Name<input name="name" id="eqName" required></label><label class="field full">Equipment ID<input name="code" id="eqCode" required></label><fieldset class="field full"><legend><b>Applicable PM Frequencies</b></legend><div class="frequency-choices"><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="W"> W – Weekly</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="M"> M – Monthly (every 4 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="Q"> Q – Quarterly (every 12 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="H"> H – Semi-annual (every 26 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="A"> A – Annual (52-week slot)</label></div><small>Frequency codes follow the revised Excel calendar: W, M, Q, H and A. At overlaps, Annual takes priority over Semi-annual, Quarterly, Monthly and Weekly.</small></fieldset><label class="field">Enrollment / First Weekly PM Date<input type="date" name="enrollment_date" id="eqEnrollmentDate" value="<?=date('Y-m-d')?>" required></label><label class="field">Starting Work Week<select name="start_week" id="eqStartWeek" required><?php for($ww=1;$ww<=52;$ww++):?><option value="<?=$ww?>" <?=$ww===(int)date('W')?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?></option><?php endfor;?></select></label><div class="field full"><small>The date and work week stay aligned. W=1 week, M=4 weeks, Q=12 weeks, H=26 weeks, and A=52 weeks. Saturday is allowed; a Sunday due date advances to Saturday.</small></div><button type="button" class="btn secondary" onclick="closeModal('equipmentModal')">Cancel</button><button>Save and Generate 52-Week Schedule</button></form></div></div>
+<div class="modal" id="equipmentModal"><div class="modal-box"><h2 id="eqTitle">Add Equipment</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_equipment"><input type="hidden" name="id" id="eqId" value="0"><label class="field full">Equipment Name<input name="name" id="eqName" required></label><label class="field full">Equipment ID<input name="code" id="eqCode" required></label><fieldset class="field full"><legend><b>Applicable PM Frequencies</b></legend><div class="frequency-choices"><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="W"> W – Weekly</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="M"> M – Monthly (every 4 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="Q"> Q – Quarterly (every 12 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="H"> H – Semi-annual (every 26 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="A"> A – Annual (52-week slot)</label></div><small>Frequency codes follow the revised Excel calendar: W, M, Q, H and A. At overlaps, Annual takes priority over Semi-annual, Quarterly, Monthly and Weekly.</small></fieldset><label class="field">Enrollment / First Weekly PM Date<input type="date" name="enrollment_date" id="eqEnrollmentDate" value="<?=($calendarYear===$currentIsoYear?date('Y-m-d'):(new DateTimeImmutable())->setISODate($calendarYear,1)->format('Y-m-d'))?>" required></label><label class="field">Starting Work Week<select name="start_week" id="eqStartWeek" required><?php for($ww=1;$ww<=$weekCount;$ww++):?><option value="<?=$ww?>" <?=$ww===(int)date('W')?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?></option><?php endfor;?></select></label><div class="field full"><small>The date and work week stay aligned. W=1 week, M=4 weeks, Q=12 weeks, H=26 weeks, and A=52 weeks. Saturday is allowed; a Sunday due date advances to Saturday.</small></div><button type="button" class="btn secondary" onclick="closeModal('equipmentModal')">Cancel</button><button>Save and Generate Schedule</button></form></div></div>
 <div class="modal" id="loginModal"><div class="modal-box"><h2>User Login</h2><form method="post" class="grid"><input type="hidden" name="action" value="login"><label class="field full">Employee No.<input name="employee_no" autocomplete="username" required></label><label class="field full">Password<input type="password" name="password" autocomplete="current-password" required></label><button type="button" class="btn secondary" onclick="closeModal('loginModal')">Cancel</button><button>Log In</button></form></div></div>
-<div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request must be approved by the Administrator before login.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="Administrator">Administrator</option></select></label><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
-<div class="modal" id="completeModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Completion Log Sheet</h2><p id="completionLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="complete_pm"><input type="hidden" name="return_ww" value="<?=$selectedWeek?>"><input type="hidden" name="id" id="completeId"><input type="hidden" name="week" id="completeWeek"><input type="hidden" name="frequency" id="completeFrequency"><input type="hidden" name="equipment_code" id="completeCode"><label class="field">Completion Date<input type="date" name="completed_on" value="<?=date('Y-m-d')?>" required></label><label class="field">Recorded By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input name="work_order" value="FF ASM 10" readonly></label><div class="field full" id="checklistSection" style="display:none"><h3 id="checklistTitle">PM Checklist</h3><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="checklistBody"></tbody></table></div><small>All displayed items are mandatory. An NG result requires remarks.</small></div><label class="field full">Overall Remarks<textarea name="remarks" rows="3"></textarea></label><button type="button" class="btn secondary" onclick="closeModal('completeModal')">Cancel</button><button>Submit PM Log Sheet</button></form></div></div>
-<div class="modal" id="callbackModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Callback Checklist</h2><p id="callbackLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="callback_pm"><input type="hidden" name="record_index" id="callbackRecordIndex"><input type="hidden" name="equipment_id" id="callbackEquipmentId"><input type="hidden" name="record_ww" id="callbackWorkWeek"><label class="field">Callback Date<input value="<?=date('d/m/Y')?>" readonly></label><label class="field">Updated By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input value="FF ASM 10" readonly></label><div class="field full"><h3>Update PM Checklist</h3><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="callbackChecklistBody"></tbody></table></div><small>Review every item. An NG result requires remarks.</small></div><label class="field full">Action Performed / Callback Remarks<textarea name="callback_action" id="callbackAction" rows="4" placeholder="Describe the problem found and the corrective action performed before returning the machine to production." required></textarea></label><button type="button" class="btn secondary" onclick="closeModal('callbackModal')">Cancel</button><button>Save Callback Update</button></form></div></div>
+<div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request must be approved by the Administrator before login.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="QA">QA</option><option value="Administrator">Administrator</option></select></label><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
+<div class="modal" id="completeModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Completion Log Sheet</h2><p id="completionLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="complete_pm"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="return_ww" value="<?=$selectedWeek?>"><input type="hidden" name="id" id="completeId"><input type="hidden" name="week" id="completeWeek"><input type="hidden" name="frequency" id="completeFrequency"><input type="hidden" name="equipment_code" id="completeCode"><label class="field">PM Work Date<input type="date" name="completed_on" value="<?=date('Y-m-d')?>" required></label><label class="field">Recorded By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input name="work_order" value="FF ASM 10" readonly></label><div class="field full" id="checklistSection" style="display:none"><h3 id="checklistTitle">PM Checklist</h3><small id="checklistLevelNote" hidden></small><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="checklistBody"></tbody></table></div><small>All displayed items are mandatory. An NG result requires remarks.</small></div><label class="field full">Overall Remarks<textarea name="remarks" rows="3"></textarea></label><button type="button" class="btn secondary" onclick="closeModal('completeModal')">Cancel</button><button>Submit PM Log Sheet</button></form></div></div>
+<div class="modal" id="callbackModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Callback Checklist</h2><p id="callbackLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="callback_pm">
+<input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
+<input type="hidden" name="callback_key" id="callbackKey">
+<input type="hidden" name="callback_version" id="callbackVersion"><input type="hidden" name="record_index" id="callbackRecordIndex"><input type="hidden" name="equipment_id" id="callbackEquipmentId"><input type="hidden" name="record_ww" id="callbackWorkWeek"><label class="field">Callback Date<input value="<?=date('d/m/Y')?>" readonly></label><label class="field">Updated By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input value="FF ASM 10" readonly></label><div class="field full"><h3>Update PM Checklist</h3><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="callbackChecklistBody"></tbody></table></div><small>Review every item. An NG result requires remarks.</small></div><label class="field full">Action Performed / Callback Remarks<textarea name="callback_action" id="callbackAction" rows="4" placeholder="Describe the problem found and the corrective action performed before returning the machine to production." required></textarea></label><button type="button" class="btn secondary" onclick="closeModal('callbackModal')">Cancel</button><button id="callbackSubmit">Save Callback Update</button></form></div></div>
 <script>
 const frequencies=['','W','M','Q','H','A'];
 const checklistTemplates=<?=json_encode($data['checklist_templates']??[],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)?>;
@@ -1667,7 +2671,7 @@ if(overdueSoundEnabled&&dueAlarmCount>0){
  document.addEventListener('pointerdown',armOverdueAlarm);
 }
 document.querySelectorAll('button.freq').forEach(btn=>{
- btn.addEventListener('click',async()=>{const previous=btn.dataset.freq;const next=frequencies[(frequencies.indexOf(previous)+1)%frequencies.length];const body=new URLSearchParams({action:'set_frequency',id:btn.dataset.id,week:btn.dataset.week,frequency:next});const r=await fetch(location.href,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-CSRF-Token':document.querySelector('meta[name=\"csrf-token\"]')?.content||''},body});if(r.ok){const result=await r.json();const dateObject=result.due_date?new Date(result.due_date+'T12:00:00'):null;const date=dateObject?dateObject.toLocaleDateString('en-GB',{day:'2-digit'}):'';const fullDate=dateObject?dateObject.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}):'';btn.classList.remove('f-'+(displayFrequencyCode(previous)||'none'));btn.dataset.freq=next;btn.classList.add('f-'+(displayFrequencyCode(next)||'none'));btn.querySelector('.freq-code').textContent=displayFrequencyCode(next)||'+';btn.querySelector('.freq-date').textContent=date;btn.title=next?(frequencyName(next)+(fullDate?' · Perform on '+fullDate:'')):'Not scheduled';}});
+ btn.addEventListener('click',async()=>{const previous=btn.dataset.freq;const next=frequencies[(frequencies.indexOf(previous)+1)%frequencies.length];const body=new URLSearchParams({action:'set_frequency',id:btn.dataset.id,week:btn.dataset.week,frequency:next});const r=await fetch(location.href,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-CSRF-Token':document.querySelector('meta[name=\"csrf-token\"]')?.content||''},body});if(r.ok){const result=await r.json();const dateObject=result.due_date?new Date(result.due_date+'T12:00:00'):null;const date=dateObject?dateObject.toLocaleDateString('en-GB',{day:'2-digit'}):'';const fullDate=dateObject?dateObject.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}):'';btn.classList.remove('f-'+(displayFrequencyCode(previous)||'none'));btn.dataset.freq=next;btn.dataset.dueDate=result.due_date||'';btn.classList.add('f-'+(displayFrequencyCode(next)||'none'));btn.querySelector('.freq-code').textContent=displayFrequencyCode(next)||'+';btn.querySelector('.freq-date').textContent=date;btn.title=next?(frequencyName(next)+(fullDate?' · Perform on '+fullDate:'')):'Not scheduled';}});
 });
 function frequencyName(f){return {W:'Weekly',M:'Monthly',Q:'Quarterly',H:'Semi-annual',A:'Annual'}[f]||'Not scheduled'}
 function displayFrequencyCode(f){return f}
@@ -1692,6 +2696,9 @@ function openCompletion(id,week,freq,name,code){
  const modelNumber=(prefixMatch?prefixMatch[1]:'')||equipmentModelMap[normalizedCode.toLowerCase()]||'';
  const template=checklistTemplates.find(row=>String(row.model_number||'').toLowerCase()===String(modelNumber).toLowerCase());
  const applicable=template?(template.items||[]).filter(row=>checklistItemApplies(row.frequencies,freq)):[];
+ const levelNote=document.getElementById('checklistLevelNote');
+ levelNote.hidden=freq==='W';
+ levelNote.textContent='Includes applicable lower-frequency checklist items.';
  if(template&&applicable.length){
   document.getElementById('checklistTitle').textContent=code+' · '+modelNumber+' – '+frequencyName(freq)+' Checklist';
   applicable.forEach((row,index)=>{
@@ -1711,6 +2718,9 @@ function openCompletion(id,week,freq,name,code){
 }
 function openCallback(record){
  document.getElementById('callbackRecordIndex').value=record.record_index;
+ document.getElementById('callbackKey').value=record.callback_key;
+ document.getElementById('callbackVersion').value=record.callback_version;
+ document.getElementById('callbackSubmit').textContent=record.requires_qa?'Submit Callback for QA':'Save Callback Update';
  document.getElementById('callbackEquipmentId').value=record.equipment_id;
  document.getElementById('callbackWorkWeek').value=record.week;
  document.getElementById('callbackLabel').textContent=record.equipment_code+' · '+record.equipment_name+' · WW'+String(record.week).padStart(2,'0')+' · '+frequencyName(record.frequency);
@@ -1739,16 +2749,75 @@ function openAuxInformation(record=null){
  modal.classList.add('show');
 }
 function openChecklistItem(templateId,modelNumber,item=null){const modal=document.getElementById('checklistItemModal');if(!modal)return;document.getElementById('checklistItemTitle').textContent=item?'Edit Checklist Item':'Add Checklist Item';document.getElementById('checklistModelLabel').textContent='Model Number: '+modelNumber;document.getElementById('checklistTemplateId').value=templateId;document.getElementById('checklistItemId').value=item?item.id:0;document.getElementById('checklistItemName').value=item?item.check_item:'';document.querySelectorAll('.checklist-frequency').forEach(box=>box.checked=item&&(item.frequencies||[]).includes(box.value));modal.classList.add('show')}
-function printBlankChecklist(id){const source=document.getElementById(id);if(!source)return;const table=source.querySelector('table').cloneNode(true);table.querySelector('colgroup')?.remove();table.tHead.rows[0].deleteCell(-1);Array.from(table.tBodies[0].rows).forEach(row=>{if(row.cells.length>1)row.deleteCell(-1)});['Result','Remarks'].forEach(label=>{const th=document.createElement('th');th.textContent=label;table.tHead.rows[0].appendChild(th)});Array.from(table.tBodies[0].rows).forEach(row=>{if(row.cells.length>1){row.insertCell().innerHTML='&nbsp;';row.insertCell().innerHTML='&nbsp;'}});const title=source.querySelector('h3').textContent;const popup=window.open('','_blank','width=1200,height=850');if(!popup){alert('Please allow pop-ups to export the blank checklist.');return}popup.document.write('<!doctype html><html><head><title>'+title+'</title><style>body{font:11px Arial}h2{color:#5f171c}table{border-collapse:collapse;width:100%;table-layout:fixed}th{background:#5f171c;color:#fff}th,td{border:1px solid #999;padding:7px;text-align:left;vertical-align:top;white-space:normal;overflow-wrap:anywhere}th:nth-child(1),td:nth-child(1){width:5%;text-align:center}th:nth-child(2),td:nth-child(2){width:65%;text-align:justify;line-height:1.35}th:nth-child(3),td:nth-child(3){width:10%;text-align:center}th:nth-child(4),td:nth-child(4){width:20%}@page{size:A4 landscape;margin:10mm}</style></head><body><h2>'+title+' — Blank PM Checklist</h2>'+table.outerHTML+'</body></html>');popup.document.close();popup.focus();setTimeout(()=>popup.print(),250)}
+function printBlankChecklist(id){
+ const source=document.getElementById(id);
+ if(!source)return;
+ const table=source.querySelector('table').cloneNode(true);
+ table.className='checklist-print';
+ table.querySelector('colgroup')?.remove();
+ table.tHead.rows[0].deleteCell(-1);
+ ['Result','Remarks'].forEach(label=>{
+  const cell=document.createElement('th');cell.textContent=label;table.tHead.rows[0].append(cell);
+ });
+ for(const row of table.tBodies[0].rows){
+  if(row.cells.length===1){row.cells[0].colSpan=5;continue;}
+  row.deleteCell(-1);row.insertCell();row.insertCell();
+ }
+ printExport(source.querySelector('h3').textContent+' — Blank PM Checklist',table);
+}
 function closeModal(id){document.getElementById(id).classList.remove('show')}
 function printRecord(id){printRecordContent(document.getElementById(id),'PM Record')}
 function printAllRecords(){printRecordContent(document.getElementById('recordResults'),'PM Records')}
 function printRecordContent(source,title){
  if(!source)return;
+ const content=source.cloneNode(true);
+ content.querySelectorAll('button').forEach(button=>button.remove());
+ content.querySelectorAll('.table-wrap,table').forEach(element=>element.removeAttribute('style'));
+ printExport(title,content);
+}
+function printExport(title,content){
  const popup=window.open('','_blank','width=1200,height=850');
- if(!popup){alert('Please allow pop-ups to export the PM record to PDF.');return}
- popup.document.write('<!doctype html><html><head><title>'+title+'</title><style>body{font:12px Arial;color:#352a2b;padding:18px}h3{color:#5f171c}.record-actions button{display:none}.record-sheet{border:0!important;break-after:page}.record-meta{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}.record-meta>div{padding:8px;background:#faf5f5;border-left:3px solid #a5262e}table{border-collapse:collapse;width:100%;font-size:10px}th{background:#5f171c;color:#fff}th,td{border:1px solid #cfbfc0;padding:6px;text-align:left;vertical-align:top}.badge{font-weight:bold}@page{size:A4 landscape;margin:10mm}</style></head><body>'+source.innerHTML+'</body></html>');
- popup.document.close();popup.focus();setTimeout(()=>popup.print(),250);
+ if(!popup){alert('Please allow pop-ups to export to PDF.');return;}
+ const doc=popup.document;
+ doc.open();
+ doc.write(`<!doctype html><html><head><meta charset="utf-8"><style>
+ @page{size:A4 landscape;margin:10mm}
+ *{box-sizing:border-box}
+ body{margin:0;color:#21191a;font:10pt/1.3 Arial,sans-serif}
+ h1,h2,h3,h4{color:#5f171c;margin:0 0 8px;break-after:avoid;overflow-wrap:anywhere}
+ h1{font-size:15pt} h2{font-size:12pt} h3,h4{margin-top:8px}
+ table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:9pt}
+ thead{display:table-header-group}
+ th,td{border:1px solid #9e8c8e;padding:4px;text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}
+ th{background:#f1e5e6;color:#21191a}
+ .record-sheet{border:0!important;padding:0!important;margin:0!important}
+ .record-sheet+.record-sheet,.schedule-page+.schedule-page{break-before:page}
+ .record-meta{display:table;width:100%;table-layout:fixed;margin:8px 0}
+ .record-meta>div{display:table-cell;padding:5px;border:1px solid #cfbfc0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:9pt}
+ .record-meta>div:empty{display:none}
+ .record-sheet .record-meta{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+ .record-sheet .record-meta>div{display:block}
+ .checklist-print th:nth-child(1),.record-checklist th:nth-child(1){width:6%}
+ .checklist-print th:nth-child(2){width:47%}
+ .checklist-print th:nth-child(3){width:13%}
+ .checklist-print th:nth-child(4),.record-checklist th:nth-child(3){width:10%}
+ .record-checklist th:nth-child(2){width:47%}
+ .record-checklist td{min-width:0!important}
+ .aux-print th:first-child{width:4%}
+ .aux-print th:nth-child(3),.aux-print th:nth-child(9){width:14%}
+ .schedule-report th,.schedule-report td{padding:3px;vertical-align:middle;text-align:center;font-size:8.5pt}
+ .schedule-report td:nth-child(2),.schedule-report th:nth-child(2){text-align:left}
+ .schedule-report .number-col{width:4%}
+ .schedule-report .machine-col{width:21%}
+ .schedule-report .id-col{width:10%}
+ .schedule-report .frequency-col{width:9%}
+ .schedule-report .daily-total td{font-weight:bold;background:#f6eee8}
+ </style></head><body></body></html>`);
+ doc.close();
+ doc.title=title;
+ const heading=doc.createElement('h1');heading.textContent=title;
+ doc.body.append(heading,doc.importNode(content,true));
+ popup.focus();setTimeout(()=>popup.print(),250);
 }
 document.querySelectorAll('.modal').forEach(m=>m.addEventListener('click',e=>{if(e.target===m)m.classList.remove('show')}));
 const scheduleSearch=document.getElementById('search'),dueSearch=document.getElementById('dueSearch'),equipmentFilter=document.getElementById('equipmentFilter');
@@ -1768,16 +2837,158 @@ function filteredAuxTable(){
  clone.tHead.rows[0].deleteCell(-1);clone.removeAttribute('style');clone.removeAttribute('id');return clone;
 }
 function printAuxInformation(){
- const table=filteredAuxTable();if(!table)return;const popup=window.open('','_blank','width=1200,height=850');
- if(!popup){alert('Please allow pop-ups to export the information to PDF.');return}
- popup.document.write('<!doctype html><html><head><title>Equipment - Aux Information</title><style>body{font:10px Arial;color:#352a2b}h2{color:#5f171c}table{border-collapse:collapse;width:100%}th{background:#5f171c;color:#fff}th,td{border:1px solid #cfbfc0;padding:5px;text-align:left;vertical-align:top}@page{size:A4 landscape;margin:8mm}</style></head><body><h2>Equipment / Aux Information</h2>'+table.outerHTML+'</body></html>');
- popup.document.close();popup.focus();setTimeout(()=>popup.print(),250);
+ const table=filteredAuxTable();
+ if(!table)return;
+ table.className='aux-print';
+ printExport('Equipment / Aux Information',table);
 }
 function exportAuxExcel(){
- const table=filteredAuxTable();if(!table)return;
- const content='\ufeff<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="UTF-8"></head><body><h2>Equipment / Aux Information</h2>'+table.outerHTML+'</body></html>';
- const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([content],{type:'application/vnd.ms-excel'}));link.download='Equipment_Aux_Information_<?=date('Y-m-d')?>.xls';link.click();URL.revokeObjectURL(link.href);
+ const table=filteredAuxTable();
+ if(!table)return;
+ const rows=Array.from(table.rows,row=>Array.from(row.cells,cell=>cell.innerText||cell.textContent));
+ downloadExcel('Equipment_Aux_Information_<?=date('Y-m-d')?>.xlsx','Equipment',
+  rows,[7,17,36,25,24,24,22,22,32,21]);
 }
-function exportCsv(){const rows=[['No.','Equipment Name','Equipment ID',...Array.from({length:52},(_,i)=>'Week '+(i+1))]];document.querySelectorAll('#scheduleTable tbody tr').forEach((tr,i)=>{if(tr.style.display==='none')return;const cells=tr.querySelectorAll('td');rows.push([i+1,cells[1].textContent.trim(),cells[2].textContent.trim(),...Array.from(tr.querySelectorAll('.freq')).map(b=>displayFrequencyCode(b.dataset.freq))])});const csv=rows.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='PM_Schedule_<?=$data['year']?>.csv';a.click();URL.revokeObjectURL(a.href)}
+function scheduleExportData(){
+ const table=document.getElementById('scheduleTable');
+ const monthly=table.classList.contains('monthly-schedule');
+ const headings=Array.from(table.querySelectorAll('[data-export-label]'));
+ const labels=headings.map(cell=>cell.dataset.exportLabel);
+ const weeks=headings.map(cell=>cell.dataset.weekLabel||'');
+ const countRow=monthly?Array.from(table.querySelectorAll('.daily-count td'),cell=>cell.textContent.trim()):null;
+ const rows=[];
+ for(const tr of table.querySelectorAll('tbody tr[data-search]')){
+  if(tr.style.display==='none')continue;
+  const cells=Array.from(tr.cells);
+  const values=monthly
+   ? cells.slice(4).map(cell=>cell.dataset.exportValue)
+   : Array.from(tr.querySelectorAll('.freq'),slot=>[slot.dataset.freq,slot.dataset.dueDate].filter(Boolean).join('\n'));
+  rows.push([...cells.slice(0,4).map(cell=>cell.textContent.trim()),...values]);
+ }
+ return {table,monthly,labels,weeks,countRow,rows};
+}
+function scheduleFileRows(data){
+ const rows=[['No.','Equipment Name','Equipment ID','Frequency',...data.labels]];
+ if(data.monthly)rows.unshift(['','','','Work week',...data.weeks]);
+ if(data.countRow)rows.push(['','','','Machines scheduled',...data.countRow]);
+ return rows.concat(data.rows);
+}
+function printSchedule(){
+ const {table,monthly,labels,weeks,countRow,rows}=scheduleExportData();
+ const report=document.createElement('div');
+ const title=monthly?document.querySelector('.monthly-schedule')?.closest('section').querySelector('h2')?.textContent
+  :'PM Schedule — <?=$calendarYear?>';
+ const legend=document.createElement('p');
+ legend.textContent='W Weekly · M Monthly · Q Quarterly · H Semi-annual · A Annual';
+ report.append(legend);
+ const formatDay=new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',timeZone:'UTC'});
+ const perPage=monthly?14:10;
+ for(let start=0;start<labels.length;start+=perPage){
+  const end=Math.min(start+perPage,labels.length);
+  const section=document.createElement('section'); section.className='schedule-page';
+  const heading=document.createElement('h2');
+  heading.textContent=labels[start]+' to '+labels[end-1];
+  const grid=document.createElement('table');grid.className='schedule-report';
+  const cols=document.createElement('colgroup');
+  for(const className of ['number-col','machine-col','id-col','frequency-col']){
+   const col=document.createElement('col');col.className=className;cols.append(col);
+  }
+  const dates=document.createElement('col');dates.span=end-start;cols.append(dates);grid.append(cols);
+  const head=grid.createTHead(),body=grid.createTBody();
+  function addRow(group,values,header=false){
+   const row=group.insertRow();
+   for(const value of values){
+    const cell=document.createElement(header?'th':'td');
+    cell.textContent=value??'';row.append(cell);
+   }
+   return row;
+  }
+  if(monthly){
+   const weekRow=head.insertRow();
+   const label=document.createElement('th');label.colSpan=4;label.textContent='Work week';weekRow.append(label);
+   for(let i=start;i<end;){
+    let next=i+1;
+    while(next<end&&weeks[next]===weeks[i])next++;
+    const cell=document.createElement('th');cell.colSpan=next-i;cell.textContent=weeks[i];weekRow.append(cell);i=next;
+   }
+  }
+  const headings=labels.slice(start,end).map(label=>monthly?formatDay.format(new Date(label+'T00:00:00Z')):label);
+  addRow(head,['No.','Equipment Name','Equipment ID','Frequency',...headings],true);
+  if(countRow)addRow(head,['','','','Machines scheduled',...countRow.slice(start,end)]).className='daily-total';
+  for(const row of rows)addRow(body,[...row.slice(0,4),...row.slice(start+4,end+4)]);
+  section.append(heading,grid);report.append(section);
+ }
+ printExport(title||table.dataset.filename,report);
+}
+function downloadExport(name,type,parts){
+ const url=URL.createObjectURL(new Blob(parts,{type}));
+ const link=document.createElement('a');link.href=url;link.download=name;link.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function exportCsv(){
+ const data=scheduleExportData();
+ const csv=scheduleFileRows(data).map(row=>row.map(value=>{
+  const text=String(value??'').replace(/\n/g,' ');
+  const safe=/^[\s]*[=+\-@]/.test(text)?"'"+text:text;
+  return '"'+safe.replaceAll('"','""')+'"';
+ }).join(',')).join('\r\n');
+ downloadExport(data.table.dataset.filename,'text/csv;charset=utf-8',['\ufeff',csv]);
+}
+function exportScheduleExcel(){
+ const data=scheduleExportData();
+ downloadExcel(data.table.dataset.filename.replace(/\.csv$/,'.xlsx'),'PM Schedule',scheduleFileRows(data),
+  [7,38,18,15,...data.labels.map(()=>data.monthly?16:17)],data.monthly?3:1,4);
+}
+function downloadExcel(filename,sheetName,rows,widths,headerRows=1,frozenColumns=3){
+ const declaration='<'+'?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+ const sheetNS='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+ const relNS='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+ const packageNS='http://schemas.openxmlformats.org/package/2006/relationships';
+ const escape=value=>String(value??'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+ function columnName(index){
+  let name='';
+  for(let n=index+1;n;n=Math.floor((n-1)/26))name=String.fromCharCode(65+(n-1)%26)+name;
+  return name;
+ }
+ const columns=widths.map((width,i)=>`<col min="${i+1}" max="${i+1}" width="${width}" customWidth="1"/>`).join('');
+ const cells=rows.map((row,i)=>{
+  const maxLines=Math.max(1,...row.map((value,j)=>String(value??'').split('\n').reduce((lines,part)=>lines+Math.max(1,Math.ceil(part.length/Math.max(5,Math.floor(widths[j]*0.82)))),0)));
+  const rowHeight=Math.min(409,Math.max(20,15*maxLines+5));
+  const content=row.map((value,j)=>`<c r="${columnName(j)}${i+1}" s="${i<headerRows?1:0}" t="inlineStr"><is><t xml:space="preserve">${escape(value)}</t></is></c>`).join('');
+  return `<row r="${i+1}" ht="${rowHeight}" customHeight="1">${content}</row>`;
+ }).join('');
+ const files={
+  '[Content_Types].xml':`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`,
+  '_rels/.rels':`<Relationships xmlns="${packageNS}"><Relationship Id="rId1" Type="${relNS}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+  'xl/workbook.xml':`<workbook xmlns="${sheetNS}" xmlns:r="${relNS}"><sheets><sheet name="${escape(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+  'xl/_rels/workbook.xml.rels':`<Relationships xmlns="${packageNS}"><Relationship Id="rId1" Type="${relNS}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${relNS}/styles" Target="styles.xml"/></Relationships>`,
+  'xl/styles.xml':`<styleSheet xmlns="${sheetNS}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF5F171C"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF1E5E6"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`,
+  'xl/worksheets/sheet1.xml':`<worksheet xmlns="${sheetNS}"><sheetViews><sheetView workbookViewId="0"><pane xSplit="${frozenColumns}" ySplit="${headerRows}" topLeftCell="${columnName(frozenColumns)}${headerRows+1}" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><cols>${columns}</cols><sheetData>${cells}</sheetData></worksheet>`
+ };
+ // XLSX uses a ZIP container. Store the small worksheet parts without compression.
+ const parts=[],directory=[],encoder=new TextEncoder();
+ let offset=0,centralSize=0;
+ for(const [path,xml] of Object.entries(files)){
+  const name=encoder.encode(path),data=encoder.encode(declaration+xml);
+  let checksum=0xffffffff;
+  for(const byte of data){
+   checksum^=byte;
+   for(let bit=0;bit<8;bit++)checksum=(checksum>>>1)^((checksum&1)?0xedb88320:0);
+  }
+  checksum=(checksum^0xffffffff)>>>0;
+  const entry=new Uint8Array(30+name.length),local=new DataView(entry.buffer);
+  local.setUint32(0,0x04034b50,true);local.setUint16(4,20,true);local.setUint32(14,checksum,true);
+  local.setUint32(18,data.length,true);local.setUint32(22,data.length,true);local.setUint16(26,name.length,true);entry.set(name,30);
+  const index=new Uint8Array(46+name.length),central=new DataView(index.buffer);
+  central.setUint32(0,0x02014b50,true);central.setUint16(4,20,true);central.setUint16(6,20,true);central.setUint32(16,checksum,true);
+  central.setUint32(20,data.length,true);central.setUint32(24,data.length,true);central.setUint16(28,name.length,true);
+  central.setUint32(42,offset,true);index.set(name,46);
+  parts.push(entry,data);directory.push(index);offset+=entry.length+data.length;centralSize+=index.length;
+ }
+ const end=new Uint8Array(22),footer=new DataView(end.buffer);
+ footer.setUint32(0,0x06054b50,true);footer.setUint16(8,directory.length,true);footer.setUint16(10,directory.length,true);
+ footer.setUint32(12,centralSize,true);footer.setUint32(16,offset,true);
+ downloadExport(filename,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',[...parts,...directory,end]);
+}
 document.querySelectorAll('#signupModal input[name="email"],#signupModal input[name="photo"],form input[name="email"]').forEach(input=>input.required=false);
 </script></body></html>

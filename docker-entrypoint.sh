@@ -8,6 +8,10 @@ mkdir -p "$DATA_DIR"
 # Existing JSON remains in place as the one-time migration source and rollback copy.
 mkdir -p "$DATA_DIR/pm_user_photos"
 
+# PM procedure PDFs live outside the web root on the persistent disk.
+mkdir -p "$DATA_DIR/pm_procedures"
+chmod 700 "$DATA_DIR/pm_procedures"
+
 # The application expects photos at /pm_user_photos, while the actual files
 # live on the persistent disk.
 if [ ! -e /var/www/html/pm_user_photos ]; then

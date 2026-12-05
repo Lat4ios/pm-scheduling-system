@@ -28,6 +28,9 @@ RUN a2enmod headers expires \
     && a2enconf pmsched-security \
     && printf '\nDirectoryIndex index.php\n' >> /etc/apache2/apache2.conf
 
+# Allow PM procedure PDF uploads (app limit is 10 MB).
+RUN printf '%s\n' 'upload_max_filesize=12M' 'post_max_size=14M' > /usr/local/etc/php/conf.d/pm-uploads.ini
+
 WORKDIR /var/www/html
 COPY composer.json /var/www/html/composer.json
 RUN composer validate --no-check-publish \
