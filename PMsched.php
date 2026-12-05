@@ -22,10 +22,17 @@ session_start();
 // All system timestamps and reminder dates use Ahmedabad, India time by default.
 date_default_timezone_set(getenv('PM_TIMEZONE') ?: 'Asia/Kolkata');
 
-// On Render, keep all mutable data on the attached persistent disk.
-$dataDirectory = rtrim(getenv('PM_DATA_DIR') ?: __DIR__, DIRECTORY_SEPARATOR);
+// Keep the bundled JSON seed file read-only. All live application changes are
+// stored separately, so normal saves never modify the original JSON supplied
+// with the project. On Render, PM_DATA_DIR points to the persistent disk.
+$configuredDataDirectory = trim((string)getenv('PM_DATA_DIR'));
+$dataDirectory = rtrim($configuredDataDirectory !== '' ? $configuredDataDirectory : (__DIR__ . '/pm_data'), DIRECTORY_SEPARATOR);
+if (!is_dir($dataDirectory) && !@mkdir($dataDirectory, 0775, true) && !is_dir($dataDirectory)) {
+    throw new RuntimeException('Cannot create the application data directory: ' . $dataDirectory);
+}
+define('BUNDLED_DATA_FILE', __DIR__ . '/pm_schedule_data.json');
 define('DATA_FILE', $dataDirectory . '/pm_schedule_data.json');
-define('USER_PHOTO_DIR', $dataDirectory . '/pm_user_photos');
+define('USER_PHOTO_DIR', $configuredDataDirectory !== '' ? $dataDirectory . '/pm_user_photos' : (__DIR__ . '/pm_user_photos'));
 require_once __DIR__ . '/database.php';
 
 if (empty($_SESSION['csrf_token'])) {
@@ -1034,9 +1041,39 @@ function saveData(array $data): void {
         return;
     }
 
-    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-    if (file_put_contents(DATA_FILE, $json, LOCK_EX) === false) {
-        throw new RuntimeException('Cannot write pm_schedule_data.json. Allow write permission for this folder.');
+    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $directory = dirname(DATA_FILE);
+    if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
+        throw new RuntimeException('Cannot create the application data directory.');
+    }
+
+    // Write to a temporary file first. The bundled seed JSON is never used as
+    // the write target; only the separate live-data file is updated.
+    $temporaryFile = DATA_FILE . '.tmp.' . bin2hex(random_bytes(6));
+    $written = file_put_contents($temporaryFile, $json, LOCK_EX);
+    if ($written === false || $written !== strlen($json)) {
+        if (is_file($temporaryFile)) @unlink($temporaryFile);
+        throw new RuntimeException('Could not write the complete PM data file. Existing data was left unchanged.');
+    }
+    @chmod($temporaryFile, 0664);
+
+    // POSIX rename replaces atomically. On Windows, move the old live file to
+    // a recoverable backup first because rename() cannot replace an existing file.
+    if (PHP_OS_FAMILY === 'Windows' && is_file(DATA_FILE)) {
+        $backupFile = DATA_FILE . '.bak';
+        if (is_file($backupFile)) @unlink($backupFile);
+        if (!@rename(DATA_FILE, $backupFile)) {
+            @unlink($temporaryFile);
+            throw new RuntimeException('Could not protect the previous PM data file. No data was overwritten.');
+        }
+        if (!@rename($temporaryFile, DATA_FILE)) {
+            @rename($backupFile, DATA_FILE);
+            @unlink($temporaryFile);
+            throw new RuntimeException('Could not finish saving PM data. The previous data file was restored.');
+        }
+    } elseif (!@rename($temporaryFile, DATA_FILE)) {
+        @unlink($temporaryFile);
+        throw new RuntimeException('Could not replace the live PM data file. Existing data was left unchanged.');
     }
 }
 
@@ -1051,9 +1088,24 @@ function loadData(): array {
         if (!is_array($data)) throw new RuntimeException('PostgreSQL contains invalid application data. No reset was attempted.');
         $GLOBALS['PM_DB_REVISION'] = (int)$row['revision'];
     } else {
-        if (!file_exists(DATA_FILE)) saveData(initialData());
-        $data = json_decode((string)file_get_contents(DATA_FILE), true);
-        if (!is_array($data)) { throw new RuntimeException('pm_schedule_data.json is invalid. The file was not replaced with empty data.'); }
+        if (!file_exists(DATA_FILE)) {
+            // First run: migrate the existing bundled/local JSON into the live
+            // data location without modifying or deleting the original file.
+            $seedPath = is_file(BUNDLED_DATA_FILE) ? BUNDLED_DATA_FILE : '';
+            $seedRaw = $seedPath !== '' ? file_get_contents($seedPath) : false;
+            if ($seedRaw !== false && trim($seedRaw) !== '') {
+                $seedData = json_decode($seedRaw, true);
+                if (!is_array($seedData)) {
+                    throw new RuntimeException('The bundled pm_schedule_data.json is invalid. It was left untouched and no empty data was created.');
+                }
+                saveData($seedData);
+            } else {
+                saveData(initialData());
+            }
+        }
+        $rawData = file_get_contents(DATA_FILE);
+        $data = $rawData !== false ? json_decode($rawData, true) : null;
+        if (!is_array($data)) { throw new RuntimeException('The live PM data file is invalid or unreadable. It was not replaced with empty data.'); }
     }
 
     // Keep the full existing dataset when updating the source revision. The former
@@ -1435,6 +1487,27 @@ $isQa = ($currentUser['role'] ?? '') === 'qa';
 $canSubmitPm = $currentUser !== null && !$isQa;
 $_SESSION['pm_form_token'] ??= bin2hex(random_bytes(32));
 $pmFormToken = $_SESSION['pm_form_token'];
+
+// Download the complete current application state. In PostgreSQL mode this
+// exports the latest database state; in local mode it exports the live JSON file.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['download_json'])) {
+    if (!$currentUser || (($currentUser['role'] ?? '') !== 'admin' && ($currentUser['designation'] ?? '') !== 'Administrator')) {
+        http_response_code(403);
+        exit('Administrator access is required to download the application backup.');
+    }
+    $backupJson = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $backupName = 'pm_schedule_backup_' . date('Y-m-d_His') . '.json';
+    if (isset($dataLock) && is_resource($dataLock)) { flock($dataLock, LOCK_UN); fclose($dataLock); }
+    session_write_close();
+    header('Content-Type: application/json; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
+    header('Content-Disposition: attachment; filename="' . $backupName . '"');
+    header('Content-Length: ' . strlen($backupJson));
+    echo $backupJson;
+    exit;
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     if (!$currentUser) { http_response_code(403); exit('Approved login required.'); }
@@ -2208,7 +2281,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <header><div><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div><div class="account"><?php if($currentUser):?><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div><form method="post"><input type="hidden" name="action" value="logout"><button class="btn secondary">Log Out</button></form><?php else:?><button onclick="openLogin()">Log In</button><button class="btn secondary" onclick="openSignup()">Sign Up</button><?php endif;?></div></header>
 <main class="wrap">
 <?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?>
-<nav class="nav"><a class="btn <?=$view==='dashboard'?'active':'secondary'?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="btn <?=$view==='manage'?'active':'secondary'?>" href="?view=manage&year=<?=$calendarYear?>"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="btn <?=$view==='records'?'active':'secondary'?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="btn <?=$view==='profile'?'active':'secondary'?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="btn <?=$view==='admin'?'active':'secondary'?>" href="?view=admin">Admin Approval</a><a class="btn <?=$view==='aux'?'active':'secondary'?>" href="?view=aux">Equipment / Aux Information</a><a class="btn <?=$view==='checklists'?'active':'secondary'?>" href="?view=checklists">PM Checklists</a><a class="btn kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><?php if($canConfigure):?><a class="btn <?=$view==='configuration'?'active':'secondary'?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?>
+<nav class="nav"><a class="btn <?=$view==='dashboard'?'active':'secondary'?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="btn <?=$view==='manage'?'active':'secondary'?>" href="?view=manage&year=<?=$calendarYear?>"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="btn <?=$view==='records'?'active':'secondary'?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="btn <?=$view==='profile'?'active':'secondary'?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="btn <?=$view==='admin'?'active':'secondary'?>" href="?view=admin">Admin Approval</a><a class="btn <?=$view==='aux'?'active':'secondary'?>" href="?view=aux">Equipment / Aux Information</a><a class="btn <?=$view==='checklists'?'active':'secondary'?>" href="?view=checklists">PM Checklists</a><a class="btn kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><a class="btn secondary" href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="btn <?=$view==='configuration'?'active':'secondary'?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?>
 <a class="btn <?=$view==='procedure'?'active':'secondary'?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
 <?php if ($view === 'dashboard' && $isQa): ?>
 <section class="panel">

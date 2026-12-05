@@ -2,7 +2,7 @@
 
 ## What this package does
 
-- Includes the latest `pm_schedule_data.json` supplied for the initial migration.
+- Includes the latest `pm_schedule_data.json` as a read-only seed; application changes are stored separately in the live data directory.
 - During container startup, imports that file into PostgreSQL only if `pm_app_state` is empty.
 - Verifies the imported counts for equipment, logs, users, audit logs, auxiliary information, and checklist templates.
 - If PostgreSQL already contains application data, the importer skips the seed and does not overwrite it.
@@ -26,6 +26,13 @@ The bundled JSON contains employee/user records, password hashes, logs, and audi
 7. Render should build and deploy automatically. Do not create a new Render Blueprint from `render.yaml` if you already have a working service and database; keep using your existing resources.
 8. In Render, open the web service **Logs**. Look for `Initial JSON-to-PostgreSQL import completed` and the verified record counts. If the logs say PostgreSQL application data already exists and import was skipped, that is intentional protection against overwriting the database.
 9. Open the website and test login using your existing credentials. Check equipment, PM logs, users, audit history, auxiliary information, checklist templates, and email settings.
+
+## Data protection and JSON backup
+
+- The bundled `pm_schedule_data.json` is not modified by normal application saves. On first local startup, its contents are copied into `pm_data/pm_schedule_data.json`; later changes are saved only to that live file.
+- On Render, live data remains on the `/var/data` persistent disk when `PM_DATA_DIR=/var/data` is configured. PostgreSQL remains authoritative when `DATABASE_URL` is configured.
+- Administrators can use **Download JSON Backup** in the top navigation to download the complete current dataset, including newly added and edited records. When PostgreSQL is enabled, the download is generated from the current database state.
+- Store downloaded backups securely. They contain user records and password hashes.
 
 ## Render environment variables
 
