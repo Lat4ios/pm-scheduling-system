@@ -60,3 +60,10 @@ For ongoing security, the preferred next step is to remove the seed JSON from th
 - A successful import log verifies stored JSON section counts; it does not replace functional testing of every application workflow.
 - Keep one Render web-service instance because the app uses one shared application state document and a persistent disk for uploaded photos.
 - Verify the Render PostgreSQL plan and expiry/backup policy in the dashboard.
+
+## Procedure PDF folder organization
+
+- New procedure PDFs are stored on the persistent disk under `pm_procedures/<Category>/<Machine Name>/<Model>/<random-id>.pdf`.
+- Category, machine name, and model folder names are sanitized for safe filesystem use. The original values remain in the application data/database.
+- PDFs uploaded before this update remain accessible in the old flat `pm_procedures` folder. They are not automatically moved or deleted; replacing an older PDF through the application saves the replacement in the new folder structure.
+- On Render, the default location is `/var/data/pm_procedures`. Keep the same persistent disk mounted at `/var/data` when deploying updates.

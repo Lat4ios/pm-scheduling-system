@@ -1187,10 +1187,35 @@ function procedureDirectory(bool $create = false): string {
     return $destination === $root || str_starts_with($destination.'/', rtrim($root,'/').'/') ? '' : $resolved;
 }
 
-function procedureFilePath(string $directory, string $file): string {
-    if ($directory === '' || !preg_match('/^[a-f0-9]{32}\.pdf$/D', $file)) return '';
-    $path = $directory.DIRECTORY_SEPARATOR.$file;
-    return is_link($path) ? '' : $path;
+function procedureFolderSegment(string $value): string {
+    $value = trim($value);
+    $value = preg_replace('/[^A-Za-z0-9._ -]+/', '-', $value) ?? '';
+    $value = preg_replace('/[ ._-]+/', '-', $value) ?? '';
+    $value = trim($value, '-.');
+    return $value !== '' ? substr($value, 0, 80) : 'Unspecified';
+}
+
+function procedureFilePath(string $directory, string $file, string $category = '', string $machine = '', string $model = '', bool $createFolders = false): string {
+    if ($directory === '' || !preg_match('/^[a-f0-9]{32}\\.pdf$/D', $file)) return '';
+    $root = rtrim($directory, '/\\');
+    if ($category !== '' && $machine !== '' && $model !== '') {
+        $folder = $root . DIRECTORY_SEPARATOR . procedureFolderSegment($category)
+            . DIRECTORY_SEPARATOR . procedureFolderSegment($machine)
+            . DIRECTORY_SEPARATOR . procedureFolderSegment($model);
+        if ($createFolders && !is_dir($folder) && !@mkdir($folder, 0700, true)) return '';
+        $resolvedFolder = realpath($folder);
+        $resolvedRoot = realpath($root);
+        if ($resolvedFolder === false || $resolvedRoot === false || !is_dir($resolvedFolder)
+            || !str_starts_with($resolvedFolder . DIRECTORY_SEPARATOR, $resolvedRoot . DIRECTORY_SEPARATOR)) return '';
+        $path = $resolvedFolder . DIRECTORY_SEPARATOR . $file;
+        if (file_exists($path)) return is_link($path) ? '' : $path;
+        // Backward compatibility for PDFs uploaded before category folders were introduced.
+        $legacyPath = $root . DIRECTORY_SEPARATOR . $file;
+        return is_file($legacyPath) && !is_link($legacyPath) ? $legacyPath : $path;
+    }
+    // Backward compatibility: older uploads were stored directly in pm_procedures.
+    $legacyPath = $root . DIRECTORY_SEPARATOR . $file;
+    return is_link($legacyPath) ? '' : $legacyPath;
 }
 
 function e(string $value): string { return htmlspecialchars($value, ENT_QUOTES, 'UTF-8'); }
@@ -1513,7 +1538,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     if (!$currentUser) { http_response_code(403); exit('Approved login required.'); }
     $id = (string)$_GET['procedure_pdf'];
     $procedure = $data['procedures'][$id] ?? null;
-    $path = $procedure ? procedureFilePath(procedureDirectory(), $procedure['file']) : '';
+    $path = $procedure ? procedureFilePath(procedureDirectory(), $procedure['file'], (string)($procedure['category'] ?? ''), (string)($procedure['machine'] ?? ''), (string)($procedure['model'] ?? '')) : '';
     $stream = $path !== '' ? @fopen($path, 'rb') : false;
     if (!$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
     $name = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', $procedure['title']), '-');
@@ -1628,7 +1653,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $directory = procedureDirectory(true);
                 $file = bin2hex(random_bytes(16)).'.pdf';
-                $newPath = procedureFilePath($directory, $file);
+                $newPath = procedureFilePath($directory, $file, $selection['category'], $selection['machine'], $selection['model'], true);
                 if ($newPath === '' || !move_uploaded_file($temp, $newPath)) {
                     $error = 'Procedure storage is unavailable. Check the private folder and its write permissions.';
                 }
@@ -1648,7 +1673,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw $exception;
             }
             if ($existing && $newPath !== '') {
-                $oldPath = procedureFilePath($directory, $existing['file']);
+                $oldPath = procedureFilePath($directory, $existing['file'], (string)($existing['category'] ?? ''), (string)($existing['machine'] ?? ''), (string)($existing['model'] ?? ''));
                 if ($oldPath !== '') @unlink($oldPath);
             }
             setFlash($existing ? 'Procedure updated.' : 'Procedure enrolled.');
@@ -2213,7 +2238,7 @@ ob_start(static function (string $html): string {
 <style>
 :root{--navy:#5f171c;--blue:#a5262e;--light:#f8eeee;--green:#287a4b;--red:#b3262e;--amber:#c87612;--text:#352a2b}
 *{box-sizing:border-box} body{margin:0;font:14px Arial,sans-serif;background:#f7f5f4;color:var(--text)}
-header{background:linear-gradient(115deg,#7f1d24,#a5262e);color:#fff;padding:22px 28px;display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:5px solid #d7b16d} header h1{margin:0 0 5px;font-size:24px;letter-spacing:.2px} header p{margin:0;opacity:.88}.account{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.account-info{text-align:right}.account-info b,.account-info small{display:block}.avatar{width:44px;height:44px;border-radius:50%;object-fit:cover;border:2px solid #fff}.approval-photo{width:58px;height:58px;border-radius:8px;object-fit:cover;border:1px solid #cfbfc0}
+.app-sidebar{position:fixed;inset:0 auto 0 0;width:270px;background:linear-gradient(180deg,#68191e,#8f2028);color:#fff;display:flex;flex-direction:column;padding:22px 16px;z-index:100;box-shadow:4px 0 18px #35101424;overflow-y:auto}.sidebar-user{display:flex;align-items:center;gap:11px;padding:4px 6px 20px;border-bottom:1px solid #ffffff35}.sidebar-user .avatar{width:48px;height:48px;flex:0 0 48px}.account-info{text-align:left;min-width:0}.account-info b,.account-info small{display:block;overflow-wrap:anywhere}.account-info small{opacity:.8;margin-top:4px}.sidebar-links{display:flex;flex-direction:column;gap:6px;padding-top:18px}.sidebar-links a{display:block;text-decoration:none;color:#fff;padding:11px 13px;border-radius:8px;font-weight:600}.sidebar-links a:hover{background:#ffffff1c}.sidebar-links a.active{background:#fff;color:#68191e}.sidebar-links .kpi-menu{background:#b3242d;color:#fff;border:1px solid #d85b61}.sidebar-links .kpi-menu.active{background:#fff;color:#68191e}.sidebar-logout{margin-top:auto;padding-top:20px}.sidebar-logout form{margin:0}.sidebar-logout button{width:100%;background:#fff;color:#68191e;border:0}.app-main{margin-left:270px;min-width:0}.app-heading{background:#fff;padding:20px 28px;border-bottom:1px solid #eadede}.app-heading h1{margin:0 0 5px;color:#5f171c;font-size:24px}.app-heading p{margin:0;color:#76696a}.wrap{max-width:1600px;margin:auto;padding:20px}.avatar{width:44px;height:44px;border-radius:50%;object-fit:cover;border:2px solid #fff}.approval-photo{width:58px;height:58px;border-radius:8px;object-fit:cover;border:1px solid #cfbfc0}
 .wrap{max-width:1600px;margin:auto;padding:20px}.cards{display:grid;grid-template-columns:repeat(4,minmax(150px,1fr));gap:12px;margin-bottom:16px}
 .card,.panel{background:#fff;border-radius:10px;box-shadow:0 2px 12px #5f171c14}.card{padding:16px;border-left:5px solid var(--blue)}.card b{font-size:25px;display:block;margin-top:5px}
 .login-page{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background-color:#eee8e7;background-image:linear-gradient(#a5262e0a 1px,transparent 1px),linear-gradient(90deg,#a5262e0a 1px,transparent 1px),radial-gradient(circle at 15% 20%,#a5262e18 0 2px,transparent 3px),radial-gradient(circle at 85% 75%,#a5262e18 0 2px,transparent 3px);background-size:34px 34px,34px 34px,90px 90px,110px 110px}.login-card{position:relative;isolation:isolate;overflow:hidden;width:min(500px,100%);background:#fffffff5;border-radius:18px;padding:34px 46px 40px;border-top:8px solid var(--blue);box-shadow:0 20px 55px #5f171c2e,8px 8px 0 #dccbcc}.login-card:before{content:"KAYNES\A SEMICON";white-space:pre;position:absolute;z-index:-2;top:86px;left:50%;transform:translateX(-50%);text-align:center;font-weight:900;font-size:66px;line-height:.86;letter-spacing:8px;color:#a5262e0a}.login-card:after{content:"";position:absolute;z-index:-1;inset:0;background:linear-gradient(135deg,transparent 0 72%,#a5262e08 72% 73%,transparent 73%),linear-gradient(45deg,transparent 0 82%,#a5262e08 82% 83%,transparent 83%);pointer-events:none}.brand-lockup{text-align:center;margin-bottom:25px}.brand-name{color:#a5262e;font-weight:900;font-size:27px;letter-spacing:3px}.brand-name span{display:block;font-size:13px;letter-spacing:8px;margin:3px 0 13px}.industry-tag{display:inline-block;padding:5px 11px;border:1px solid #d9b9bb;border-radius:20px;color:#765e60;font-size:10px;font-weight:700;letter-spacing:1.2px}.login-card h1{text-align:center;color:var(--navy);font-size:26px;margin:0 0 28px}.login-card .field{margin-bottom:20px;font-size:16px;font-weight:700}.login-card input{height:56px;font-size:16px;padding:12px 16px;background:#ffffffd9}.login-card .login-submit{width:100%;height:52px;font-size:16px}.signup-area{text-align:center;border-top:1px solid #eadcdd;margin-top:24px;padding-top:22px}.signup-area p{color:#765e60;margin:0 0 12px}.signup-area button{width:100%;background:#765e60}
@@ -2228,7 +2253,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 #equipmentModal .modal-box{width:min(880px,96vw)}#equipmentModal fieldset{min-width:0;margin:0}.frequency-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;margin:7px 0}.frequency-choices label{display:flex;align-items:center;gap:7px;padding:9px;border:1px solid #dfd2d3;border-radius:6px;background:#faf5f5;white-space:nowrap;min-width:0}
 .record-meta{display:grid;grid-template-columns:repeat(4,minmax(160px,1fr));gap:10px;margin:14px 0}.record-meta>div{padding:10px;background:#faf5f5;border-left:3px solid var(--blue);white-space:normal}.record-checklist td{text-align:left;vertical-align:top}
 .checklist-template .table-wrap{overflow-x:hidden}.blank-checklist-table{width:100%;min-width:0!important;table-layout:fixed}.blank-checklist-table th,.blank-checklist-table td{white-space:normal;vertical-align:top}.blank-checklist-table th:nth-child(1),.blank-checklist-table td:nth-child(1){width:5%;text-align:center}.blank-checklist-table th:nth-child(2),.blank-checklist-table td:nth-child(2){width:67%;text-align:justify;line-height:1.45;overflow-wrap:anywhere}.blank-checklist-table th:nth-child(3),.blank-checklist-table td:nth-child(3){width:13%;text-align:center}.blank-checklist-table th:nth-child(4),.blank-checklist-table td:nth-child(4){width:15%;text-align:center}.blank-checklist-table .actions{justify-content:center;flex-wrap:wrap}
-@media(max-width:800px){.cards{grid-template-columns:1fr 1fr}.wrap{padding:10px}.grid{grid-template-columns:1fr}.full{grid-column:auto}}
+@media(max-width:800px){.app-sidebar{position:relative;width:100%;min-height:0;padding:12px}.sidebar-user{padding-bottom:12px}.sidebar-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding-top:12px}.sidebar-links a{padding:9px}.sidebar-logout{padding-top:12px}.app-main{margin-left:0}.app-heading{padding:15px}.cards{grid-template-columns:1fr 1fr}.wrap{padding:10px}.grid{grid-template-columns:1fr}.full{grid-column:auto}}
 @media print{header,.cards,.toolbar,.legend,.actions,.record-actions{display:none!important}.wrap,.panel{padding:0;box-shadow:none}.table-wrap{overflow:visible;max-height:none}table{font-size:8px;min-width:0}th,td{padding:2px}.sticky,.sticky2,.sticky3{position:static}.record-sheet{break-after:page}.record-meta{grid-template-columns:repeat(4,1fr)}}
 /* Size the weekly columns directly rather than relying on merged header cells. */
 .annual-schedule{width:<?=486+$weekCount*38+($canConfigure?105:0)?>px;min-width:<?=486+$weekCount*38+($canConfigure?105:0)?>px}
@@ -2278,11 +2303,13 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request will be sent to the Administrator for approval.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="QA">QA</option><option value="Administrator">Administrator</option></select></label><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
 <script>function openSignup(){const modal=document.getElementById('signupModal');modal.querySelectorAll('input[name="email"],input[name="photo"]').forEach(input=>input.required=false);modal.classList.add('show')}function closeModal(id){document.getElementById(id).classList.remove('show')}document.querySelectorAll('.modal').forEach(m=>m.addEventListener('click',e=>{if(e.target===m)m.classList.remove('show')}));</script>
 </body></html><?php exit; endif;?>
-<header><div><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div><div class="account"><?php if($currentUser):?><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div><form method="post"><input type="hidden" name="action" value="logout"><button class="btn secondary">Log Out</button></form><?php else:?><button onclick="openLogin()">Log In</button><button class="btn secondary" onclick="openSignup()">Sign Up</button><?php endif;?></div></header>
+<aside class="app-sidebar">
+<?php if($currentUser):?><div class="sidebar-user"><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div></div><?php endif;?>
+<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin">Admin Approval</a><a class="<?=$view==='aux'?'active':''?>" href="?view=aux">Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists">PM Checklists</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><a href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
+<div class="sidebar-logout"><?php if($currentUser):?><form method="post"><input type="hidden" name="action" value="logout"><button class="btn">Log Out</button></form><?php endif;?></div>
+</aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
 <?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?>
-<nav class="nav"><a class="btn <?=$view==='dashboard'?'active':'secondary'?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="btn <?=$view==='manage'?'active':'secondary'?>" href="?view=manage&year=<?=$calendarYear?>"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="btn <?=$view==='records'?'active':'secondary'?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="btn <?=$view==='profile'?'active':'secondary'?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="btn <?=$view==='admin'?'active':'secondary'?>" href="?view=admin">Admin Approval</a><a class="btn <?=$view==='aux'?'active':'secondary'?>" href="?view=aux">Equipment / Aux Information</a><a class="btn <?=$view==='checklists'?'active':'secondary'?>" href="?view=checklists">PM Checklists</a><a class="btn kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><a class="btn secondary" href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="btn <?=$view==='configuration'?'active':'secondary'?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?>
-<a class="btn <?=$view==='procedure'?'active':'secondary'?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
 <?php if ($view === 'dashboard' && $isQa): ?>
 <section class="panel">
  <h2>PMs and Callbacks Pending QA Approval</h2>
@@ -2675,7 +2702,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </tbody></table></div></section>
 <section class="panel" style="margin-top:16px"><h2>Administrator Password</h2><form method="post" class="grid" style="max-width:720px"><input type="hidden" name="action" value="change_admin_password"><label class="field">Current Password<input type="password" name="current_password" required></label><span></span><label class="field">New Password<input type="password" name="new_password" minlength="8" required></label><label class="field">Confirm New Password<input type="password" name="confirm_password" minlength="8" required></label><span></span><button>Change Password</button></form></section>
 <section class="panel" style="margin-top:16px"><h2>Latest Transaction Audit Log</h2><div class="table-wrap" style="max-height:420px"><table class="due-table"><thead><tr><th>Date & Time (IST)</th><th>Employee</th><th>Name</th><th>Action</th><th>Details</th></tr></thead><tbody><?php foreach(array_slice(array_reverse($data['audit_logs']),0,50) as $audit):?><tr><td><?=e(date('d/m/Y H:i:s',strtotime($audit['timestamp'])))?></td><td><?=e((string)$audit['employee_no'])?></td><td><?=e((string)$audit['name'])?></td><td><?=e((string)$audit['action'])?></td><td><?=e((string)$audit['details'])?></td></tr><?php endforeach;?></tbody></table></div></section>
-<?php endif;?></main>
+<?php endif;?></main></div>
 
 <?php if(($currentUser['role']??'')==='admin'):?><div class="modal" id="auxModal"><div class="modal-box" style="width:min(900px,96vw);max-height:92vh;overflow:auto"><h2 id="auxTitle">Add Equipment / Aux Information</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_aux_information"><input type="hidden" name="id" id="auxId" value="0"><?php foreach($data['aux_headers'] as $fieldIndex=>$header):?><label class="field <?=in_array($fieldIndex,[1,3,8],true)?'full':''?>"><?=e((string)$header)?><input name="values[<?=$fieldIndex?>]" id="auxField<?=$fieldIndex?>" <?=in_array($fieldIndex,[0,4],true)?'autocomplete="off"':''?>></label><?php endforeach;?><button type="button" class="btn secondary" onclick="closeModal('auxModal')">Cancel</button><button>Save Information</button></form></div></div><?php endif;?>
 <?php if(($currentUser['role']??'')==='admin'):?><div class="modal" id="checklistItemModal"><div class="modal-box" style="width:min(760px,96vw)"><h2 id="checklistItemTitle">Add Checklist Item</h2><p id="checklistModelLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="save_checklist_item"><input type="hidden" name="template_id" id="checklistTemplateId"><input type="hidden" name="item_id" id="checklistItemId" value="0"><label class="field full">Check Item<input name="check_item" id="checklistItemName" required></label><fieldset class="field full"><legend><b>Applicable Frequencies</b></legend><div class="frequency-choices"><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $frequency=>$label):?><label><input class="checklist-frequency" type="checkbox" name="frequencies[]" value="<?=$frequency?>"> <?=frequencyCode($frequency)?> – <?=$label?></label><?php endforeach;?></div></fieldset><button type="button" class="btn secondary" onclick="closeModal('checklistItemModal')">Cancel</button><button>Save Checklist Item</button></form></div></div><?php endif;?>
