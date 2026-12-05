@@ -2378,27 +2378,7 @@ foreach ($calendarMachines as $eq) {
         'qa_review'=>$data['qa_reviews'][$calendarYear.'-'.$eq['id'].'-'.$selectedWeek]??null
     ];
 }
-// Put callback work in the same dashboard pending-task list as scheduled PMs.
-foreach ($dashboardCallbackItems as $callbackItem) {
-    $dueItems[] = [
-        'id' => 0,
-        'name' => $callbackItem['name'],
-        'code' => $callbackItem['code'],
-        'frequency' => $callbackItem['frequency'],
-        'completed' => false,
-        'due_date' => substr($callbackItem['submitted_at'], 0, 10) ?: date('Y-m-d'),
-        'week' => $callbackItem['week'],
-        'year' => $callbackItem['year'],
-        'qa_review' => [
-            'status' => $callbackItem['qa_status'],
-            'submission_id' => $data['qa_reviews'][$callbackItem['key']]['submission_id'] ?? '',
-            'log' => $data['qa_reviews'][$callbackItem['key']]['log'] ?? [],
-        ],
-        'is_callback' => true,
-        'callback_key' => $callbackItem['key'],
-        'callback_remarks' => $callbackItem['remarks'],
-    ];
-}
+// Callback work is rendered in its own priority table above the PM Due List.
 usort($dueItems,fn($a,$b)=>strcmp($a['due_date'],$b['due_date']));
 $dueThisWeek=count($dueItems);
 $selectedOverdue=count(array_filter($dueItems,fn($item)=>$item['due_date']<date('Y-m-d')));
@@ -2571,6 +2551,20 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
 <?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?>
+<?php if ($view === 'dashboard' && $dashboardCallbackItems): ?>
+<section class="panel" style="border:2px solid var(--red);margin-bottom:18px">
+ <div class="toolbar"><div><h2 style="margin:0 0 4px;color:var(--red)">Priority Callback Tasks</h2><span>Callback items requiring follow-up must be completed before routine PM work.</span></div><span class="badge status-warning"><?=count($dashboardCallbackItems)?> Open Callback<?=count($dashboardCallbackItems)===1?'':'s'?></span></div>
+ <div class="table-wrap"><table class="due-table"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Week</th><th>Callback Details</th><th>Status</th><th>Action</th></tr></thead><tbody>
+ <?php foreach ($dashboardCallbackItems as $callbackIndex => $callbackItem): ?>
+ <tr class="pm-warning-row"><td><?=$callbackIndex+1?></td><td><b><?=e($callbackItem['name'])?></b></td><td><?=e($callbackItem['code'])?></td><td><?=e((string)$callbackItem['year'])?> · WW<?=str_pad((string)$callbackItem['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e($callbackItem['remarks'])?><?php if ($callbackItem['qa_comment'] !== ''): ?><br><small>QA: <?=e($callbackItem['qa_comment'])?></small><?php endif; ?></td><td><span class="badge status-warning">Callback</span><br><small><?=($callbackItem['qa_status']==='returned')?'Returned by QA':'Pending QA Approval'?></small></td><td>
+ <?php if ($callbackItem['qa_status']==='returned'): ?>
+  <?php if ($canSubmitPm): ?><form method="post" onsubmit="return confirm('Mark this callback as complete?')"><input type="hidden" name="action" value="complete_callback"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="callback_key" value="<?=e($callbackItem['key'])?>"><button>Mark Complete</button></form><?php else: ?><button class="btn secondary" disabled>Maintenance completion required</button><?php endif; ?>
+ <?php else: ?><button class="btn secondary" disabled>Awaiting QA</button><?php endif; ?>
+ </td></tr>
+ <?php endforeach; ?>
+ </tbody></table></div>
+</section>
+<?php endif; ?>
 <?php if ($view === 'dashboard' && $isQa): ?>
 <section class="panel">
  <h2>PMs and Callbacks Pending QA Approval</h2>
@@ -2615,13 +2609,10 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="toolbar"><div><h2 style="margin:0 0 4px">PM Due List — WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></h2><span><?=e($selectedWeekStart->format('M d'))?>–<?=e($selectedWeekEnd->format('M d, Y'))?></span></div><form method="get" style="margin-left:auto"><input type="hidden" name="view" value="dashboard"><input type="hidden" name="year" value="<?=$calendarYear?>"><select name="ww" onchange="this.form.submit()" aria-label="Select Work Week"><?php for($ww=1;$ww<=$weekCount;$ww++):$wwStart=(new DateTimeImmutable())->setISODate($calendarYear,$ww);?><option value="<?=$ww?>" <?=$ww===$selectedWeek?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?> · <?=e($wwStart->format('M d'))?>–<?=e($wwStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select></form><input id="dueSearch" class="search" placeholder="Search equipment name..."><select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select><button type="button" id="soundAlarmButton" class="btn secondary" onclick="toggleOverdueAlarm()">Due Alarm ON</button></div>
  <div class="table-wrap" style="max-height:none"><table class="due-table" id="dueTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Due Date</th><th>Frequency Level</th><th>Status</th><th>Action</th></tr></thead><tbody>
  <?php if(!$dueItems):?><tr><td colspan="7" style="text-align:center;padding:28px">No PM is scheduled for this week.</td></tr><?php endif;?>
- <?php foreach($dueItems as $i=>$item):$isCallbackTask=!empty($item['is_callback']);$daysRemaining=(int)(new DateTimeImmutable(date('Y-m-d')))->diff(new DateTimeImmutable($item['due_date']))->format('%r%a');$alarmClass=$isCallbackTask?'pm-warning-row':($daysRemaining<=0?'pm-warning-row':($daysRemaining<=2?'pm-upcoming-row':''));$statusText=$isCallbackTask?'Callback':($daysRemaining<0?'Overdue':($daysRemaining===0?'Due Today':($daysRemaining<=2?'Due in '.$daysRemaining.' Day'.($daysRemaining===1?'':'s'):'Scheduled')));$statusClass=$isCallbackTask?'status-warning':($daysRemaining<0?'status-overdue':($daysRemaining<=2?'status-warning':'status-due'));?>
- <tr class="<?=$alarmClass?>" data-due-alarm="<?=$daysRemaining<=0?'1':'0'?>" data-code="<?=e(strtolower($item['code']))?>" data-search="<?=e(strtolower($item['name'].' '.$item['code'].' '.frequencyName($item['frequency']).' '.$item['due_date'].' '.($isCallbackTask?'callback':'')))?>"><td><?=$i+1?></td><td><b><?=e($item['name'])?></b></td><td><?=e($item['code'])?></td><td><b><?=$isCallbackTask?'Callback received '.e((new DateTimeImmutable($item['due_date']))->format('d/m/Y')):e((new DateTimeImmutable($item['due_date']))->format('d/m/Y'))?></b></td><td><span class="badge f-<?=e(frequencyCode($item['frequency']))?>"><?=e(frequencyCode($item['frequency']))?> – <?=e(frequencyName($item['frequency']))?></span></td><td><span class="badge <?=$statusClass?> <?=($daysRemaining>0&&$daysRemaining<=2)?'status-alarm':''?>"><?=e($statusText)?></span><?php if($isCallbackTask && !empty($item['callback_remarks'])):?><br><small><?=e($item['callback_remarks'])?></small><?php endif;?>
- <?php if(($item['qa_review']['status']??'')==='pending'):?><br><b>Pending QA Approval</b>
+ <?php foreach($dueItems as $i=>$item):$daysRemaining=(int)(new DateTimeImmutable(date('Y-m-d')))->diff(new DateTimeImmutable($item['due_date']))->format('%r%a');$alarmClass=$daysRemaining<=0?'pm-warning-row':($daysRemaining<=2?'pm-upcoming-row':'');$statusText=$daysRemaining<0?'Overdue':($daysRemaining===0?'Due Today':($daysRemaining<=2?'Due in '.$daysRemaining.' Day'.($daysRemaining===1?'':'s'):'Scheduled'));$statusClass=$daysRemaining<0?'status-overdue':($daysRemaining<=2?'status-warning':'status-due');?>
+ <tr class="<?=$alarmClass?>" data-due-alarm="<?=$daysRemaining<=0?'1':'0'?>" data-code="<?=e(strtolower($item['code']))?>" data-search="<?=e(strtolower($item['name'].' '.$item['code'].' '.frequencyName($item['frequency']).' '.$item['due_date']))?>"><td><?=$i+1?></td><td><b><?=e($item['name'])?></b></td><td><?=e($item['code'])?></td><td><b><?=e((new DateTimeImmutable($item['due_date']))->format('d/m/Y'))?></b></td><td><span class="badge f-<?=e(frequencyCode($item['frequency']))?>"><?=e(frequencyCode($item['frequency']))?> – <?=e(frequencyName($item['frequency']))?></span></td><td><span class="badge <?=$statusClass?> <?=($daysRemaining>0&&$daysRemaining<=2)?'status-alarm':''?>"><?=e($statusText)?></span><?php if(($item['qa_review']['status']??'')==='pending'):?><br><b>Pending QA Approval</b>
  <?php elseif(($item['qa_review']['status']??'')==='returned'):?><br><b>Returned by QA</b><br><?=e($item['qa_review']['review']['comment'])?><?php endif;?>
- </td><td><?php if($isCallbackTask && ($item['qa_review']['status']??'')==='returned'):?>
-  <?php if($canSubmitPm):?><form method="post" onsubmit="return confirm('Mark this callback as complete?')"><input type="hidden" name="action" value="complete_callback"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="callback_key" value="<?=e($item['callback_key'])?>"><button>Mark Complete</button></form><?php else:?><button class="btn secondary" disabled>Awaiting Maintenance</button><?php endif;?>
- <?php elseif(($item['qa_review']['status']??'')==='pending'):?>
+ </td><td><?php if(($item['qa_review']['status']??'')==='pending'):?>
   <?php if($isQa && (int)$item['qa_review']['log']['user_id'] !== (int)$currentUser['id']):?>
   <a class="btn" href="#qa-<?=e($item['qa_review']['submission_id'])?>" onclick="document.getElementById(this.hash.slice(1)).open=true">QA Approval</a>
   <?php else:?><button type="button" disabled>QA Approval</button><?php endif;?>
