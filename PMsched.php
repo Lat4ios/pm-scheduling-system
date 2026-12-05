@@ -2693,11 +2693,12 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php endif;?>
 <?php if($view==='dashboard'):?>
 <section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">Completed PMs — <?=e((string)$calendarYear)?></h2><span>Finalized PM completion records for this year. Select Download PDF to print or save an individual completed log sheet as PDF.</span></div><span class="badge status-done"><?=count($dashboardCompletedPmItems)?> Completed PM<?=count($dashboardCompletedPmItems)===1?'':'s'?></span></div>
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">Completed PMs — <?=e((string)$calendarYear)?></h2><span>Finalized PM completion records for this year. Select Print / Download PDF to save an individual completed log sheet.</span></div><span class="badge status-done" id="completedPmCount"><?=count($dashboardCompletedPmItems)?> Completed PM<?=count($dashboardCompletedPmItems)===1?'':'s'?></span></div>
+ <div class="toolbar" style="justify-content:flex-end;gap:8px;margin:10px 0"><select id="completedWeekFilter" aria-label="Filter completed PMs by work week"><option value="">All Work Weeks</option><?php for($completedWeek=1;$completedWeek<=$weekCount;$completedWeek++):$completedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$completedWeek);?><option value="<?=$completedWeek?>">WW<?=str_pad((string)$completedWeek,2,'0',STR_PAD_LEFT)?> · <?=e($completedWeekStart->format('M d'))?>–<?=e($completedWeekStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select><input id="completedPmSearch" class="search" placeholder="Search equipment name..." aria-label="Search completed PM equipment"><select id="completedEquipmentFilter" aria-label="Filter completed PMs by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select></div>
  <div class="table-wrap" style="max-height:460px"><table class="due-table" id="completedPmTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Week</th><th>Completed Date</th><th>Completed By</th><th>Action</th></tr></thead><tbody>
  <?php if(!$dashboardCompletedPmItems):?><tr><td colspan="7" style="text-align:center;padding:24px">No completed PM records for <?=e((string)$calendarYear)?>.</td></tr><?php endif;?>
- <?php foreach($dashboardCompletedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='dashboardCompletedSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];?>
- <tr><td><?=$completedIndex+1?></td><td><b><?=e($completedItem['name'])?></b></td><td><?=e($completedItem['code'])?></td><td><?=e((string)$completedLog['year'])?> · WW<?=str_pad((string)($completedLog['week']??0),2,'0',STR_PAD_LEFT)?></td><td><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></td><td><?=e((string)($completedLog['technician']??'—'))?></td><td><button type="button" class="btn secondary" onclick="printRecord('<?=e($completedSheetId)?>')">Print / Download PDF</button></td></tr>
+ <?php foreach($dashboardCompletedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='dashboardCompletedSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];$completedRowWeek=(int)($completedLog['week']??0);?>
+ <tr data-week="<?=$completedRowWeek?>" data-code="<?=e(strtolower($completedItem['code']))?>" data-search="<?=e(strtolower($completedItem['name'].' '.$completedItem['code'].' '.($completedLog['technician']??'').' '.$completedRowWeek))?>"><td><?=$completedIndex+1?></td><td><b><?=e($completedItem['name'])?></b></td><td><?=e($completedItem['code'])?></td><td><?=e((string)$completedLog['year'])?> · WW<?=str_pad((string)($completedLog['week']??0),2,'0',STR_PAD_LEFT)?></td><td><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></td><td><?=e((string)($completedLog['technician']??'—'))?></td><td><button type="button" class="btn secondary" onclick="printRecord('<?=e($completedSheetId)?>')">Print / Download PDF</button></td></tr>
  <?php endforeach;?>
  </tbody></table></div>
  <?php foreach($dashboardCompletedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='dashboardCompletedSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];$completedQa=$completedLog['qa_approval']??null;?>
@@ -3232,7 +3233,17 @@ function printAllRecords(){printRecordContent(document.getElementById('recordRes
 function printRecordContent(source,title){
  if(!source)return;
  const content=source.cloneNode(true);
- content.querySelectorAll('.dashboard-print-source').forEach(element=>element.removeAttribute('style'));
+ // Completed PM sheets are stored in hidden dashboard source articles. The
+ // cloned root itself also carries display:none, so clear it before printing.
+ content.removeAttribute('style');
+ content.classList.remove('dashboard-print-source');
+ content.querySelectorAll('.dashboard-print-source').forEach(element=>{
+  element.removeAttribute('style');
+  element.classList.remove('dashboard-print-source');
+ });
+ content.querySelectorAll('[style]').forEach(element=>{
+  if(element.style.display==='none') element.style.removeProperty('display');
+ });
  content.querySelectorAll('button').forEach(button=>button.remove());
  content.querySelectorAll('.table-wrap,table').forEach(element=>element.removeAttribute('style'));
  printExport(title,content);
@@ -3285,6 +3296,9 @@ document.querySelectorAll('.modal').forEach(m=>m.addEventListener('click',e=>{if
 const scheduleSearch=document.getElementById('search'),dueSearch=document.getElementById('dueSearch'),equipmentFilter=document.getElementById('equipmentFilter');
 function applyFilters(){const q=(scheduleSearch||dueSearch)?.value.toLowerCase()||'',code=equipmentFilter?.value||'',table=scheduleSearch?'#scheduleTable':'#dueTable';document.querySelectorAll(table+' tbody tr[data-search]').forEach(r=>r.style.display=(r.dataset.search.includes(q)&&(!code||r.dataset.code===code))?'':'none')}
 if(scheduleSearch)scheduleSearch.addEventListener('input',applyFilters);if(dueSearch)dueSearch.addEventListener('input',applyFilters);if(equipmentFilter)equipmentFilter.addEventListener('change',applyFilters);
+const completedPmSearch=document.getElementById('completedPmSearch'),completedEquipmentFilter=document.getElementById('completedEquipmentFilter'),completedWeekFilter=document.getElementById('completedWeekFilter');
+function applyCompletedPmFilters(){const q=(completedPmSearch?.value||'').toLowerCase(),code=completedEquipmentFilter?.value||'',week=completedWeekFilter?.value||'';let visible=0;document.querySelectorAll('#completedPmTable tbody tr[data-search]').forEach(row=>{const show=row.dataset.search.includes(q)&&(!code||row.dataset.code===code)&&(!week||row.dataset.week===week);row.style.display=show?'':'none';if(show)visible++;});const count=document.getElementById('completedPmCount');if(count)count.textContent=visible+' Completed PM'+(visible===1?'':'s');}
+if(completedPmSearch)completedPmSearch.addEventListener('input',applyCompletedPmFilters);if(completedEquipmentFilter)completedEquipmentFilter.addEventListener('change',applyCompletedPmFilters);if(completedWeekFilter)completedWeekFilter.addEventListener('change',applyCompletedPmFilters);
 const auxMachineIdFilter=document.getElementById('auxMachineIdFilter'),auxCategoryFilter=document.getElementById('auxCategoryFilter'),auxMachineNameFilter=document.getElementById('auxMachineNameFilter');
 function applyAuxFilters(){
  const machineId=auxMachineIdFilter?.value||'',category=auxCategoryFilter?.value||'',machineName=auxMachineNameFilter?.value||'';
