@@ -609,9 +609,11 @@ function sendDueEmailNotifications(array &$data, bool $force=false): array {
     foreach (($data['users']??[]) as $user) {
         $email=(string)($user['email']??'');
         if (($user['status']??'')!=='approved' || empty($user['email_notifications']) || !filter_var($email,FILTER_VALIDATE_EMAIL)) continue;
+        $recipientScope = isStationEngineer($user) ? engineerStationScope($data, (array)($user['stations'] ?? [])) : null;
         foreach ($pending as $stage=>$tasks) {
             $undelivered=[];
             foreach ($tasks as $taskKey=>$task) {
+                if ($recipientScope !== null && !isset($recipientScope['equipment'][$task['equipment_id']])) continue;
                 $deliveryKey=$today.'|'.strtolower($email).'|'.$taskKey;
                 if (!isset($data['email_delivery'][$deliveryKey])) $undelivered[$taskKey]=$task;
             }
@@ -1429,6 +1431,63 @@ function renderUserStationChoices(array $selected = []): void {
     </fieldset>
     <?php
 }
+function isStationEngineer(array $user): bool {
+    return ($user['status'] ?? '') === 'approved'
+        && !in_array($user['role'] ?? '', ['admin', 'qa'], true)
+        && ($user['designation'] ?? '') === 'Engineer';
+}
+
+function engineerStationScope(array $data, array $stations): array {
+    $stations = array_intersect(USER_STATIONS, array_filter($stations, 'is_string'));
+    $scope = ['aux'=>[], 'codes'=>[], 'equipment'=>[], 'models'=>[], 'sharedModels'=>[], 'templates'=>[], 'procedures'=>[]];
+    $blockedCodes = [];
+    foreach ($data['aux_information'] as $row) {
+        $values = normalizeAuxInformationRow($row['values'] ?? []);
+        $code = normalizedMachineId($values[0]);
+        if (!in_array(strtoupper($values[5]), $stations, true)) {
+            if ($code !== '') $blockedCodes[$code] = true;
+        } elseif ($code !== '') {
+            $scope['codes'][$code] = true;
+        }
+    }
+    $scope['codes'] = array_diff_key($scope['codes'], $blockedCodes);
+    foreach ($data['aux_information'] as $row) {
+        $values = normalizeAuxInformationRow($row['values'] ?? []);
+        $code = normalizedMachineId($values[0]);
+        $allowed = in_array(strtoupper($values[5]), $stations, true)
+            && ($code === '' || isset($scope['codes'][$code]));
+        if ($allowed) $scope['aux'][(int)$row['id']] = $values;
+        if ($values[7] !== '') $scope[$allowed ? 'models' : 'sharedModels'][strtolower($values[7])] = true;
+    }
+    foreach ($data['equipment'] as $machine) {
+        $code = normalizedMachineId($machine['code']);
+        $allowed = isset($scope['codes'][$code]);
+        if ($allowed) $scope['equipment'][(int)$machine['id']] = $machine['code'];
+        $template = findChecklistTemplate($data, $code);
+        if ($template) $scope[$allowed ? 'models' : 'sharedModels'][strtolower(trim($template['model_number']))] = true;
+    }
+    foreach ($data['checklist_templates'] as $template) {
+        $model = strtolower(trim($template['model_number']));
+        if (isset($scope['models'][$model])) $scope['templates'][(int)$template['id']] = $model;
+    }
+    foreach ($data['procedures'] ?? [] as $id => $procedure) {
+        $auxId = (int)($procedure['aux_id'] ?? 0);
+        $code = normalizedMachineId((string)($procedure['code'] ?? ''));
+        if (($auxId || $code !== '') && (!$auxId || isset($scope['aux'][$auxId]))
+            && ($code === '' || isset($scope['codes'][$code]))) {
+            $scope['procedures'][$id] = true;
+        }
+    }
+    return $scope;
+}
+
+function requireEngineerAccess(bool $allowed): void {
+    if (!$allowed) {
+        http_response_code(403);
+        exit('This action requires access to the assigned station.');
+    }
+}
+
 function auditAction(array &$data, ?array $user, string $action, string $details): void {
     $data['audit_logs'][]=['timestamp'=>date('c'),'user_id'=>$user['id']??null,'employee_no'=>$user['employee_no']??'SYSTEM','name'=>$user['name']??'System','action'=>$action,'details'=>$details];
 }
@@ -1711,6 +1770,10 @@ $manageScheduleUrl = '?view=manage&year='.$calendarYear.($scheduleMonth ? '&mont
 
 $qaRules = array_replace(DEFAULT_QA_RULES, $data['qa_rules'] ?? []);
 $isQa = ($currentUser['role'] ?? '') === 'qa';
+$isAdministrator = ($currentUser['role'] ?? '') === 'admin';
+$isEngineer = $currentUser !== null && isStationEngineer($currentUser);
+$canManageMachines = $isAdministrator || $isEngineer;
+$engineerScope = $isEngineer ? engineerStationScope($data, (array)($currentUser['stations'] ?? [])) : [];
 $canSubmitPm = $currentUser !== null && !$isQa;
 $_SESSION['pm_form_token'] ??= bin2hex(random_bytes(32));
 $pmFormToken = $_SESSION['pm_form_token'];
@@ -1718,7 +1781,7 @@ $pmFormToken = $_SESSION['pm_form_token'];
 // Download the complete current application state. In PostgreSQL mode this
 // exports the latest database state; in local mode it exports the live JSON file.
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['download_json'])) {
-    if (!$currentUser || (($currentUser['role'] ?? '') !== 'admin' && ($currentUser['designation'] ?? '') !== 'Administrator')) {
+    if (!$isAdministrator) {
         http_response_code(403);
         exit('Administrator access is required to download the application backup.');
     }
@@ -1740,6 +1803,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     if (!$currentUser) { http_response_code(403); exit('Approved login required.'); }
     $id = (string)$_GET['procedure_pdf'];
     $procedure = $data['procedures'][$id] ?? null;
+    if ($isEngineer) requireEngineerAccess(isset($engineerScope['procedures'][$id]));
     $path = $procedure ? procedureFilePath(procedureDirectory(), $procedure['file'], (string)($procedure['category'] ?? ''), (string)($procedure['machine'] ?? ''), (string)($procedure['model'] ?? '')) : '';
     $stream = $path !== '' ? @fopen($path, 'rb') : false;
     if (!$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
@@ -1797,13 +1861,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['save_procedure','save_qa_rules','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email'];
-    $adminActions=['save_procedure','save_qa_rules','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email'];
+    $loginActions=['save_procedure','save_qa_rules','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
+    $adminActions=['save_procedure','save_qa_rules','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email','send_test_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
         setFlash('Please log in with an approved account to perform this transaction.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    if (in_array($action,$adminActions,true) && ($currentUser['role']??'')!=='admin') {
+    $engineerActions = ['set_frequency', 'save_equipment', 'save_aux_information', 'save_procedure',
+        'create_checklist_template', 'save_checklist_item', 'delete_checklist_item'];
+    if ($isEngineer) {
+        $id = (int)($_POST['id'] ?? 0);
+        if (in_array($action, ['set_frequency', 'save_equipment', 'complete_pm'], true)) {
+            requireEngineerAccess(isset($engineerScope['equipment'][$id]));
+            if ($action === 'save_equipment') {
+                requireEngineerAccess(trim((string)($_POST['code'] ?? '')) === $engineerScope['equipment'][$id]);
+            }
+        }
+        if ($action === 'callback_pm') {
+            $log = $data['logs'][(int)($_POST['record_index'] ?? -1)] ?? [];
+            requireEngineerAccess(isset($engineerScope['equipment'][(int)($log['equipment_id'] ?? 0)]));
+        }
+        if ($action === 'complete_callback') {
+            $review = $data['qa_reviews'][(string)($_POST['callback_key'] ?? '')] ?? [];
+            requireEngineerAccess(isset($engineerScope['equipment'][(int)($review['log']['equipment_id'] ?? 0)]));
+        }
+        if ($action === 'save_aux_information') {
+            requireEngineerAccess(isset($engineerScope['aux'][$id]));
+            foreach ([0, 5, 7] as $fixedField) {
+                requireEngineerAccess(trim((string)($_POST['values'][$fixedField] ?? '')) === $engineerScope['aux'][$id][$fixedField]);
+            }
+        }
+        if ($action === 'save_procedure' && ($_POST['procedure_id'] ?? '') !== '') {
+            requireEngineerAccess(isset($engineerScope['procedures'][(string)$_POST['procedure_id']]));
+        }
+        if (in_array($action, ['create_checklist_template', 'save_checklist_item', 'delete_checklist_item'], true)) {
+            $model = $action === 'create_checklist_template'
+                ? strtolower(trim((string)($_POST['model_number'] ?? '')))
+                : ($engineerScope['templates'][(int)($_POST['template_id'] ?? 0)] ?? '');
+            requireEngineerAccess(isset($engineerScope['models'][$model]) && !isset($engineerScope['sharedModels'][$model]));
+        }
+    }
+    if (in_array($action,$adminActions,true) && !$isAdministrator
+        && !($isEngineer && in_array($action,$engineerActions,true))) {
         if ($action==='set_frequency') { http_response_code(403); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Administrator access required']); exit; }
         setFlash('Administrator access is required for this action.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
@@ -1823,7 +1922,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         foreach (['model', 'machine', 'category'] as $field) {
             $selection[$field] = (string)($_POST[$field] ?? '');
         }
-        $matchingEquipment = array_filter(procedureEquipmentOptions($data),
+        $availableEquipment = procedureEquipmentOptions($data);
+        if ($isEngineer) $availableEquipment = array_intersect_key($availableEquipment, $engineerScope['aux']);
+        $matchingEquipment = array_filter($availableEquipment,
             fn($option) => $option['model'] === $selection['model']
                 && $option['machine'] === $selection['machine']
                 && $option['category'] === $selection['category']
@@ -1842,7 +1943,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $error = 'The procedure has changed. Reopen it before editing.';
         } elseif ($title === '' || strlen($title) > 180) {
             $error = 'Enter a procedure title of up to 180 bytes.';
-        } elseif (!$matchingEquipment) {
+        } elseif (!$matchingEquipment || ($isEngineer && !$auxId)) {
             $error = 'Select a valid Model, Machine Name, and Category combination from Equipment / Aux Information.';
         } elseif ($uploadError === UPLOAD_ERR_NO_FILE && !$existing) {
             $error = 'Choose a PDF file to enroll the procedure.';
@@ -2059,6 +2160,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         foreach ($data['aux_information'] as $auxRow) {
             $values=normalizeAuxInformationRow($auxRow['values']??[]);
             if ($values[7]==='' || strcasecmp($values[7],$modelNumber)!==0) continue;
+            if ($isEngineer && !isset($engineerScope['aux'][(int)$auxRow['id']])) continue;
             if (($category!=='' && $values[4]!==$category) || ($machine!=='' && $values[1]!==$machine)) continue;
             $modelNumber=$values[7];
             $modelExists=true;
@@ -2334,15 +2436,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // Send Due Email Now, not on page views, so failures cannot repeat on every request.
 if (isset($dataLock) && is_resource($dataLock)) { flock($dataLock, LOCK_UN); fclose($dataLock); }
 
+if ($isEngineer) {
+    // Scope the presentation only, preserving record keys used by callback forms.
+    $data['equipment'] = array_values(array_filter($data['equipment'], fn($row) => isset($engineerScope['equipment'][(int)$row['id']])));
+    $data['logs'] = array_filter($data['logs'], fn($log) => isset($engineerScope['equipment'][(int)$log['equipment_id']]));
+    $data['qa_reviews'] = array_filter($data['qa_reviews'] ?? [], fn($review) => isset($engineerScope['equipment'][(int)($review['log']['equipment_id'] ?? 0)]));
+    $data['aux_information'] = array_values(array_filter($data['aux_information'], fn($row) => isset($engineerScope['aux'][(int)$row['id']])));
+    $data['checklist_templates'] = array_values(array_filter($data['checklist_templates'], fn($template) => isset($engineerScope['templates'][(int)$template['id']])));
+    $data['procedures'] = array_intersect_key($data['procedures'] ?? [], $engineerScope['procedures']);
+}
 $calendarMachines = array_map(fn($eq) => calendarEquipment($eq, $calendarYear), $data['equipment']);
 $completed=[];
 foreach ($data['logs'] as $log) if ((int)($log['year']??APP_YEAR)===$calendarYear) $completed[$log['equipment_id'].'-'.$log['week']]=true;
 $currentWeek=$calendarYear===$currentIsoYear ? (int)date('W') : 0;
 $selectedWeek=max(1,min($weekCount,(int)($_GET['ww']??($calendarYear<$currentIsoYear?$weekCount:$currentWeek))));
 $requestedView=(string)($_GET['view']??'dashboard');
-$canConfigure = ($currentUser['role'] ?? '') === 'admin';
-$isAdministrator=(($currentUser['role']??'')==='admin' || ($currentUser['designation']??'')==='Administrator');
-$view=$requestedView==='configuration' && $canConfigure ? 'configuration' : (in_array($requestedView,['manage','profile','records','completed','procedure'],true) ? $requestedView : ((in_array($requestedView,['admin','aux','checklists','kpi'],true) && $isAdministrator) ? $requestedView : 'dashboard'));
+$canConfigure = $isAdministrator;
+$availableViews = ['manage', 'profile', 'records', 'completed', 'procedure'];
+if ($canManageMachines) $availableViews = array_merge($availableViews, ['aux', 'checklists', 'kpi']);
+if ($isAdministrator) $availableViews = array_merge($availableViews, ['admin', 'configuration']);
+$view = in_array($requestedView, $availableViews, true) ? $requestedView : 'dashboard';
 $scheduled=$done=$overdue=0;
 foreach ($calendarMachines as $eq) foreach ($eq['schedule'] as $i=>$f) if ($f!=='') {
     $scheduled++; $key=$eq['id'].'-'.($i+1);
@@ -2630,7 +2743,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 @media(max-width:800px){.app-sidebar{position:relative;width:100%;min-height:0;padding:12px}.sidebar-user{padding-bottom:12px}.sidebar-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding-top:12px}.sidebar-links a{padding:9px}.sidebar-logout{padding-top:12px}.app-main{margin-left:0}.app-heading{padding:15px}.cards{grid-template-columns:1fr 1fr}.wrap{padding:10px}.grid{grid-template-columns:1fr}.full{grid-column:auto}}
 @media print{header,.cards,.toolbar,.legend,.actions,.record-actions{display:none!important}.wrap,.panel{padding:0;box-shadow:none}.table-wrap{overflow:visible;max-height:none}table{font-size:8px;min-width:0}th,td{padding:2px}.sticky,.sticky2,.sticky3{position:static}.record-sheet{break-after:page}.record-meta{grid-template-columns:repeat(4,1fr)}}
 /* Size the weekly columns directly rather than relying on merged header cells. */
-.annual-schedule{width:<?=486+$weekCount*38+($canConfigure?105:0)?>px;min-width:<?=486+$weekCount*38+($canConfigure?105:0)?>px}
+.annual-schedule{width:<?=486+$weekCount*38+($canManageMachines?105:0)?>px;min-width:<?=486+$weekCount*38+($canManageMachines?105:0)?>px}
 .annual-schedule .annual-number{width:45px}
 .annual-schedule .annual-name{width:245px}
 .annual-schedule .annual-id{width:92px}
@@ -2679,11 +2792,14 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </body></html><?php exit; endif;?>
 <aside class="app-sidebar">
 <?php if($currentUser):?><div class="sidebar-user"><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div></div><?php endif;?>
-<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>">Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin">Admin Approval</a><a class="<?=$view==='aux'?'active':''?>" href="?view=aux">Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists">PM Checklists</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><a href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
+<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><?=$canManageMachines?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>">Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin">Admin Approval</a><?php endif;?><?php if($canManageMachines):?><a class="<?=$view==='aux'?'active':''?>" href="?view=aux">Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists">PM Checklists</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><?php endif;?><?php if($isAdministrator):?><a href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
 <div class="sidebar-logout"><?php if($currentUser):?><form method="post"><input type="hidden" name="action" value="logout"><button class="btn">Log Out</button></form><?php endif;?></div>
 </aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
 <?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?>
+<?php if ($isEngineer && !array_intersect(USER_STATIONS, array_filter((array)($currentUser['stations'] ?? []), 'is_string'))): ?>
+<div class="flash">Ask an administrator to assign your station before you can access machine records.</div>
+<?php endif;?>
 <?php if ($view === 'dashboard' && $dashboardCallbackItems): ?>
 <section class="panel" style="border:2px solid var(--red);margin-bottom:18px">
  <div class="toolbar"><div><h2 style="margin:0 0 4px;color:var(--red)">Priority Callback Tasks</h2><span>Callback and returned PM items requiring correction must be completed before routine PM work.</span></div><span class="badge status-warning"><?=count($dashboardCallbackItems)?> Open Callback<?=count($dashboardCallbackItems)===1?'':'s'?></span></div>
@@ -2803,7 +2919,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   <button class="btn secondary" onclick="exportCsv()">Export CSV</button>
   <?php if(($currentUser['role']??'')==='admin'):?>
   <form method="post" onsubmit="return confirm('Restore the original reference schedule? Completion logs and changes will be removed.')" style="margin-left:auto"><input type="hidden" name="action" value="reset_data"><button class="btn danger">Reset</button></form>
-  <?php else:?><span class="badge f-M" style="margin-left:auto">Read-only schedule</span><?php endif;?>
+  <?php elseif(!$canManageMachines):?><span class="badge f-M" style="margin-left:auto">Read-only schedule</span><?php endif;?>
  </div>
  <div class="legend"><span><i class="dot f-W"></i>W – Weekly</span><span><i class="dot f-M"></i>M – Monthly</span><span><i class="dot f-Q"></i>Q – Quarterly</span><span><i class="dot f-H"></i>H – Semi-annual</span><span><i class="dot f-A"></i>A – Annual</span><span>Green outline – Completed</span><span>Red underline – Overdue</span></div>
  <?php if ($scheduleMonth): ?>
@@ -2851,18 +2967,18 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="table-wrap"><table id="scheduleTable" class="schedule-calendar annual-schedule" data-filename="PM_Schedule_<?=$calendarYear?>.csv">
   <colgroup><col class="annual-number"><col class="annual-name"><col class="annual-id"><col class="schedule-frequency-column"></colgroup>
   <?php foreach($calendarQuarters as $quarter): ?><colgroup><col class="annual-week" span="<?=$quarter['span']?>"></colgroup><?php endforeach; ?>
-  <?php if($canConfigure): ?><colgroup><col class="annual-actions"></colgroup><?php endif; ?>
+  <?php if($canManageMachines): ?><colgroup><col class="annual-actions"></colgroup><?php endif; ?>
   <thead>
-  <tr><th class="sticky calendar-fixed" rowspan="3">No.</th><th class="sticky2 calendar-fixed" rowspan="3">Equipment Name</th><th class="sticky3 calendar-fixed" rowspan="3">Equipment ID</th><th class="schedule-frequency calendar-fixed" rowspan="3">Frequency</th><?php foreach($calendarQuarters as $quarter):?><th class="calendar-quarter" colspan="<?=$quarter['span']?>"><?=e($quarter['label'])?></th><?php endforeach;?><?php if(($currentUser['role']??'')==='admin'):?><th class="calendar-fixed annual-actions" rowspan="3">Actions</th><?php endif;?></tr>
+  <tr><th class="sticky calendar-fixed" rowspan="3">No.</th><th class="sticky2 calendar-fixed" rowspan="3">Equipment Name</th><th class="sticky3 calendar-fixed" rowspan="3">Equipment ID</th><th class="schedule-frequency calendar-fixed" rowspan="3">Frequency</th><?php foreach($calendarQuarters as $quarter):?><th class="calendar-quarter" colspan="<?=$quarter['span']?>"><?=e($quarter['label'])?></th><?php endforeach;?><?php if($canManageMachines):?><th class="calendar-fixed annual-actions" rowspan="3">Actions</th><?php endif;?></tr>
   <tr><?php foreach($calendarMonths as $month):?><th class="calendar-month" colspan="<?=$month['span']?>"><?=e($month['label'])?></th><?php endforeach;?></tr>
   <tr><?php foreach($calendarWeeks as $calendar):$w=$calendar['week'];$workWeekEnd=$calendar['start']->modify('+6 days');?><th data-export-label="WW<?=str_pad((string)$w,2,'0',STR_PAD_LEFT)?>" class="calendar-week <?=$w===$currentWeek?'today':''?>" title="WW<?=str_pad((string)$w,2,'0',STR_PAD_LEFT)?> coverage <?=e($calendar['start']->format('d M Y'))?> to <?=e($workWeekEnd->format('d M Y'))?>"><?=e(substr((string)$calendarYear,-2).str_pad((string)$w,2,'0',STR_PAD_LEFT))?><small><?=e($calendar['start']->format('d'))?>–<?=e($workWeekEnd->format('d'))?></small></th><?php endforeach;?></tr>
  </thead><tbody>
  <?php foreach($calendarMachines as $index=>$eq):?>
   <tr data-code="<?=e(strtolower($eq['code']))?>" data-search="<?=e(strtolower($eq['name'].' '.$eq['code']))?>"><td class="sticky"><?=$index+1?></td><td class="sticky2"><?=e($eq['name'])?></td><td class="sticky3"><?=e($eq['code'])?></td><td class="schedule-frequency"><?=e(implode('/',array_intersect(['W','M','Q','H','A'],$eq['schedule'])) ?: '—')?></td>
   <?php foreach($eq['schedule'] as $i=>$freq):$week=$i+1;$key=$eq['id'].'-'.$week;$isDone=isset($completed[$key]);$isOverdue=$freq!==''&&!$isDone&&!empty($eq['due_dates'][$i])&&$eq['due_dates'][$i]<date('Y-m-d');?>
-   <?php $cellDueDate=(string)($eq['due_dates'][$i]??'');if($cellDueDate!=='')$cellDueDate=advanceToPreviousScheduleDay(new DateTimeImmutable($cellDueDate))->format('Y-m-d');$cellDateLabel=$cellDueDate!==''?(new DateTimeImmutable($cellDueDate))->format('d'):'';$cellTitle=frequencyName($freq).($cellDueDate!==''?' · Perform on '.(new DateTimeImmutable($cellDueDate))->format('d/m/Y'):'');$displayFreq=frequencyCode($freq);?><td><?php if(($currentUser['role']??'')==='admin'):?><button class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-id="<?=$eq['id']?>" data-week="<?=$week?>" data-freq="<?=e($freq)?>" data-due-date="<?=e($cellDueDate)?>" data-code="<?=e($eq['code'])?>" data-name="<?=e($eq['name'])?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'+')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></button><?php else:?><span data-freq="<?=e($freq)?>" class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-due-date="<?=e($cellDueDate)?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'–')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></span><?php endif;?></td>
+   <?php $cellDueDate=(string)($eq['due_dates'][$i]??'');if($cellDueDate!=='')$cellDueDate=advanceToPreviousScheduleDay(new DateTimeImmutable($cellDueDate))->format('Y-m-d');$cellDateLabel=$cellDueDate!==''?(new DateTimeImmutable($cellDueDate))->format('d'):'';$cellTitle=frequencyName($freq).($cellDueDate!==''?' · Perform on '.(new DateTimeImmutable($cellDueDate))->format('d/m/Y'):'');$displayFreq=frequencyCode($freq);?><td><?php if($canManageMachines):?><button class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-id="<?=$eq['id']?>" data-week="<?=$week?>" data-freq="<?=e($freq)?>" data-due-date="<?=e($cellDueDate)?>" data-code="<?=e($eq['code'])?>" data-name="<?=e($eq['name'])?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'+')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></button><?php else:?><span data-freq="<?=e($freq)?>" class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-due-date="<?=e($cellDueDate)?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'–')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></span><?php endif;?></td>
   <?php endforeach;?>
-  <?php if(($currentUser['role']??'')==='admin'):?><td class="annual-actions"><div class="actions"><button class="small" onclick='openEquipment(<?=json_encode($eq,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this equipment?')"><input type="hidden" name="action" value="delete_equipment"><input type="hidden" name="id" value="<?=$eq['id']?>"><button class="small btn danger">Delete</button></form></div></td><?php endif;?></tr>
+  <?php if($canManageMachines):?><td class="annual-actions"><div class="actions"><button class="small" onclick='openEquipment(<?=json_encode($eq,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><?php if($isAdministrator):?><form method="post" onsubmit="return confirm('Delete this equipment?')"><input type="hidden" name="action" value="delete_equipment"><input type="hidden" name="id" value="<?=$eq['id']?>"><button class="small btn danger">Delete</button></form><?php endif;?></div></td><?php endif;?></tr>
  <?php endforeach;?></tbody></table></div>
  <?php endif; ?>
 </section>
@@ -2905,10 +3021,10 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </section>
 <?php elseif($view==='aux'):?>
 <section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">Equipment / Aux Information</h2><span>Administrator-only master list imported from Equipment FinAL Machine id.xls</span></div><button type="button" style="margin-left:auto" onclick="openAuxInformation()">+ Add Information</button></div>
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">Equipment / Aux Information</h2><span>Equipment master list</span></div><?php if($isAdministrator):?><button type="button" style="margin-left:auto" onclick="openAuxInformation()">+ Add Information</button><?php endif;?></div>
  <div class="toolbar"><label>Machine ID <select id="auxMachineIdFilter"><option value="">All Machine IDs</option><?php foreach($auxMachineIds as $option):?><option value="<?=e(strtolower($option))?>"><?=e($option)?></option><?php endforeach;?></select></label><label>Category <select id="auxCategoryFilter"><option value="">All Categories</option><?php foreach($auxCategories as $option):?><option value="<?=e(strtolower($option))?>"><?=e($option)?></option><?php endforeach;?></select></label><label>Machine Name <select id="auxMachineNameFilter"><option value="">All Machine Names</option><?php foreach($auxMachineNames as $option):?><option value="<?=e(strtolower($option))?>"><?=e($option)?></option><?php endforeach;?></select></label><button type="button" class="btn secondary" onclick="resetAuxFilters()">Reset Filters</button><button type="button" class="btn secondary" onclick="printAuxInformation()">Export PDF</button><button type="button" class="btn secondary" onclick="exportAuxExcel()">Export Excel</button></div>
  <div class="table-wrap" style="max-height:72vh"><table class="due-table" id="auxTable" style="min-width:1700px"><thead><tr><th>No.</th><?php foreach($data['aux_headers'] as $header):?><th><?=e((string)$header)?></th><?php endforeach;?><th>Action</th></tr></thead><tbody>
- <?php foreach($data['aux_information'] as $index=>$auxRow):$values=normalizeAuxInformationRow(is_array($auxRow['values']??null)?$auxRow['values']:[]);?><tr data-machine-id="<?=e(strtolower($values[0]))?>" data-machine-name="<?=e(strtolower($values[1]))?>" data-category="<?=e(strtolower($values[4]))?>"><td><?=$index+1?></td><?php foreach($values as $value):?><td><?=e((string)$value)?></td><?php endforeach;?><td><div class="actions"><button type="button" class="small" onclick='openAuxInformation(<?=json_encode(['id'=>(int)$auxRow['id'],'values'=>$values],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this Equipment / Aux Information record?')"><input type="hidden" name="action" value="delete_aux_information"><input type="hidden" name="id" value="<?=(int)$auxRow['id']?>"><button class="small btn danger">Delete</button></form></div></td></tr><?php endforeach;?>
+ <?php foreach($data['aux_information'] as $index=>$auxRow):$values=normalizeAuxInformationRow(is_array($auxRow['values']??null)?$auxRow['values']:[]);?><tr data-machine-id="<?=e(strtolower($values[0]))?>" data-machine-name="<?=e(strtolower($values[1]))?>" data-category="<?=e(strtolower($values[4]))?>"><td><?=$index+1?></td><?php foreach($values as $value):?><td><?=e((string)$value)?></td><?php endforeach;?><td><div class="actions"><button type="button" class="small" onclick='openAuxInformation(<?=json_encode(['id'=>(int)$auxRow['id'],'values'=>$values],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><?php if($isAdministrator):?><form method="post" onsubmit="return confirm('Delete this Equipment / Aux Information record?')"><input type="hidden" name="action" value="delete_aux_information"><input type="hidden" name="id" value="<?=(int)$auxRow['id']?>"><button class="small btn danger">Delete</button></form><?php endif;?></div></td></tr><?php endforeach;?>
  </tbody></table></div>
 </section>
 <?php elseif($view==='checklists'):?>
@@ -2918,6 +3034,9 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
      $viewing=$mode==='view';
      $selectedCategory=$viewing?(string)($_GET['checklist_category']??''):'';
      $selectedMachine=$viewing?(string)($_GET['checklist_machine']??''):'';
+     $modelOptions = !$viewing && $isEngineer
+         ? array_filter($auxModelNumbers, fn($model) => !isset($engineerScope['sharedModels'][strtolower($model)]))
+         : $auxModelNumbers;
  ?>
  <h3><?=e($label)?></h3>
  <form method="<?=$viewing?'get':'post'?>" class="toolbar checklist-selection">
@@ -2938,7 +3057,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   <label class="field">Model Number
    <select name="model_number" required>
     <option value="">Select model</option>
-    <?php foreach($auxModelNumbers as $option): ?><option value="<?=e($option)?>" <?=$viewing&&$checklistModelNumber===$option?'selected':''?>><?=e($option)?></option><?php endforeach; ?>
+    <?php foreach($modelOptions as $option): ?><option value="<?=e($option)?>" <?=$viewing&&$checklistModelNumber===$option?'selected':''?>><?=e($option)?></option><?php endforeach; ?>
    </select>
   </label>
   <button style="align-self:end"><?=$viewing?'View Checklist':'Create Model Checklist'?></button>
@@ -2956,11 +3075,12 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
      select.replaceChildren(select.options[0],...values.map(value=>new Option(value,value)));
      select.value=values.includes(selected)?selected:'';
     }
+    const allowedModels=new Set(Array.from(model.options,option=>option.value));
     function filter(){
      const categoryMatches=equipment.filter(row=>!category.value||row.category===category.value);
      update(machine,categoryMatches.map(row=>row.machine));
      const machineMatches=categoryMatches.filter(row=>!machine.value||row.machine===machine.value);
-     update(model,machineMatches.map(row=>row.model));
+     update(model,machineMatches.map(row=>row.model).filter(value=>allowedModels.has(value)));
     }
     category.addEventListener('change',filter);
     machine.addEventListener('change',filter);
@@ -2969,11 +3089,11 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   })();
  </script>
  <?php $templatesToShow=$selectedChecklistTemplate?[$selectedChecklistTemplate]:[]; if($checklistModelNumber==='' ):?><div class="flash">Select a Model Number to display its PM checklist.</div><?php elseif(!$templatesToShow):?><div class="flash">No checklist has been created for model <?=e($checklistModelNumber)?>.</div><?php endif;?>
- <?php foreach($templatesToShow as $template):?><article class="record-sheet checklist-template" id="template<?=(int)$template['id']?>" style="border:1px solid #dfd2d3;border-radius:9px;padding:16px;margin:14px 0"><div class="toolbar"><div><h3 style="margin:0">Model: <?=e($template['model_number'])?></h3><small>Shared Blank PM Checklist · <?=count($template['items']??[])?> item(s)</small></div><button type="button" style="margin-left:auto" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>+ Add Check Item</button><button type="button" class="btn secondary" onclick="printBlankChecklist('template<?=(int)$template['id']?>')">Export Blank PDF</button><form method="post" onsubmit="return confirm('Delete this entire checklist template?')"><input type="hidden" name="action" value="delete_checklist_template"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><button class="btn danger">Delete Checklist</button></form></div><div class="table-wrap" style="max-height:none"><table class="due-table blank-checklist-table"><colgroup><col style="width:5%"><col style="width:67%"><col style="width:13%"><col style="width:15%"></colgroup><thead><tr><th>No.</th><th>Check Item</th><th>Applicable Frequencies</th><th>Action</th></tr></thead><tbody><?php foreach(($template['items']??[]) as $itemNo=>$item):?><tr><td><?=$itemNo+1?></td><td><b><?=e($item['check_item'])?></b></td><td><?=e(implode(', ',$item['frequencies']??[]))?></td><td><div class="actions"><button type="button" class="small" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this checklist item?')"><input type="hidden" name="action" value="delete_checklist_item"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><input type="hidden" name="item_id" value="<?=(int)$item['id']?>"><button class="small btn danger">Delete</button></form></div></td></tr><?php endforeach;?><?php if(empty($template['items'])):?><tr><td colspan="4">Blank checklist — add the first check item.</td></tr><?php endif;?></tbody></table></div></article><?php endforeach;?>
+ <?php foreach($templatesToShow as $template): $canEditTemplate = !$isEngineer || !isset($engineerScope['sharedModels'][strtolower(trim($template['model_number']))]); ?><article class="record-sheet checklist-template" id="template<?=(int)$template['id']?>" style="border:1px solid #dfd2d3;border-radius:9px;padding:16px;margin:14px 0"><div class="toolbar"><div><h3 style="margin:0">Model: <?=e($template['model_number'])?></h3><small>Shared Blank PM Checklist · <?=count($template['items']??[])?> item(s)</small></div><?php if($canEditTemplate):?><button type="button" style="margin-left:auto" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>+ Add Check Item</button><?php endif;?><button type="button" class="btn secondary" onclick="printBlankChecklist('template<?=(int)$template['id']?>')">Export Blank PDF</button><?php if($isAdministrator):?><form method="post" onsubmit="return confirm('Delete this entire checklist template?')"><input type="hidden" name="action" value="delete_checklist_template"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><button class="btn danger">Delete Checklist</button></form><?php endif;?></div><div class="table-wrap" style="max-height:none"><table class="due-table blank-checklist-table"><colgroup><col style="width:5%"><col style="width:67%"><col style="width:13%"><col style="width:15%"></colgroup><thead><tr><th>No.</th><th>Check Item</th><th>Applicable Frequencies</th><th>Action</th></tr></thead><tbody><?php foreach(($template['items']??[]) as $itemNo=>$item):?><tr><td><?=$itemNo+1?></td><td><b><?=e($item['check_item'])?></b></td><td><?=e(implode(', ',$item['frequencies']??[]))?></td><td><?php if($canEditTemplate):?><div class="actions"><button type="button" class="small" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this checklist item?')"><input type="hidden" name="action" value="delete_checklist_item"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><input type="hidden" name="item_id" value="<?=(int)$item['id']?>"><button class="small btn danger">Delete</button></form></div><?php else:?>Shared model<?php endif;?></td></tr><?php endforeach;?><?php if(empty($template['items'])):?><tr><td colspan="4">Blank checklist — add the first check item.</td></tr><?php endif;?></tbody></table></div></article><?php endforeach;?>
 </section>
 <?php elseif($view==='kpi'):?>
 <section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">PM KPI</h2><span>Administrator-only performance summary · Goal: ZERO overdue and ZERO callback</span></div><form method="get" class="toolbar" style="margin-left:auto;margin-bottom:0"><input type="hidden" name="view" value="kpi"><input type="hidden" name="year" value="<?=$calendarYear?>"><label><b>Frequency</b> <select name="kpi_frequency"><option value="" <?=$kpiFrequency===''?'selected':''?>>All Frequencies</option><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $code=>$label):?><option value="<?=$code?>" <?=$kpiFrequency===$code?'selected':''?>><?=$code?> – <?=$label?></option><?php endforeach;?></select></label><label><b>Start WW</b> <select name="kpi_start_ww"><?php for($kpiWeekOption=1;$kpiWeekOption<=52;$kpiWeekOption++):$kpiWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$kpiWeekOption);?><option value="<?=$kpiWeekOption?>" <?=$kpiStartWeek===$kpiWeekOption?'selected':''?>>WW<?=str_pad((string)$kpiWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($kpiWeekStart->format('M d'))?></option><?php endfor;?></select></label><label><b>Trend Monitoring</b> <select name="kpi_trend_period"><option value="monthly" <?=$kpiTrendPeriod==='monthly'?'selected':''?>>Monthly</option><option value="quarterly" <?=$kpiTrendPeriod==='quarterly'?'selected':''?>>Quarterly</option></select></label><button>Apply Filter</button><a class="btn secondary" href="?view=kpi&year=<?=$calendarYear?>">Reset</a></form></div>
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">PM KPI</h2><span>PM performance summary · Goal: ZERO overdue and ZERO callback</span></div><form method="get" class="toolbar" style="margin-left:auto;margin-bottom:0"><input type="hidden" name="view" value="kpi"><input type="hidden" name="year" value="<?=$calendarYear?>"><label><b>Frequency</b> <select name="kpi_frequency"><option value="" <?=$kpiFrequency===''?'selected':''?>>All Frequencies</option><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $code=>$label):?><option value="<?=$code?>" <?=$kpiFrequency===$code?'selected':''?>><?=$code?> – <?=$label?></option><?php endforeach;?></select></label><label><b>Start WW</b> <select name="kpi_start_ww"><?php for($kpiWeekOption=1;$kpiWeekOption<=52;$kpiWeekOption++):$kpiWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$kpiWeekOption);?><option value="<?=$kpiWeekOption?>" <?=$kpiStartWeek===$kpiWeekOption?'selected':''?>>WW<?=str_pad((string)$kpiWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($kpiWeekStart->format('M d'))?></option><?php endfor;?></select></label><label><b>Trend Monitoring</b> <select name="kpi_trend_period"><option value="monthly" <?=$kpiTrendPeriod==='monthly'?'selected':''?>>Monthly</option><option value="quarterly" <?=$kpiTrendPeriod==='quarterly'?'selected':''?>>Quarterly</option></select></label><button>Apply Filter</button><a class="btn secondary" href="?view=kpi&year=<?=$calendarYear?>">Reset</a></form></div>
 </section>
 <section class="cards" style="margin-top:16px">
  <div class="card"><span>Total Overdue PM</span><b style="color:var(--red)"><?=count($kpiOverdueItems)?></b><small>Goal: 0</small></div>
@@ -3031,9 +3151,9 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  $procedureFilterSuffix = $procedureFilterQuery !== '' ? '&amp;'.e($procedureFilterQuery) : '';
  $selectedProcedure = is_string($_GET['procedure'] ?? null) ? $_GET['procedure'] : '';
  $procedure = $matchingProcedures[$selectedProcedure] ?? null;
- $editing = $canConfigure && $procedure && ($_GET['edit'] ?? '') === '1';
+ $editing = $canManageMachines && $procedure && ($_GET['edit'] ?? '') === '1';
  $draft = $editing ? $procedure : [];
- $equipmentOptions = $canConfigure ? procedureEquipmentOptions($data) : [];
+ $equipmentOptions = $canManageMachines ? procedureEquipmentOptions($data) : [];
  $selectedEquipment = $equipmentOptions[(int)($draft['aux_id'] ?? 0)] ?? $draft;
  $procedureFields = ['category'=>'Category', 'machine'=>'Machine Name', 'model'=>'Model'];
 ?>
@@ -3072,10 +3192,10 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="toolbar">
   <a class="btn" href="?procedure_pdf=<?=e($selectedProcedure)?>" target="_blank" rel="noopener">View Procedure</a>
   <a class="btn secondary" href="?procedure_pdf=<?=e($selectedProcedure)?>&amp;download=1">Download PDF</a>
-  <?php if ($canConfigure): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?><?=$procedureFilterSuffix?>&amp;edit=1#procedureEditor">Edit</a><?php endif; ?>
+  <?php if ($canManageMachines): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?><?=$procedureFilterSuffix?>&amp;edit=1#procedureEditor">Edit</a><?php endif; ?>
  </div>
  <?php endif; ?>
- <?php if ($canConfigure): ?>
+ <?php if ($canManageMachines): ?>
  <div id="procedureEditor">
   <h3><?=$editing ? 'Edit Procedure' : 'Enroll Procedure'?></h3>
   <form method="post" action="?view=procedure&amp;year=<?=$calendarYear?>" enctype="multipart/form-data" class="grid" style="max-width:800px">
@@ -3170,9 +3290,9 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <section class="panel" style="margin-top:16px"><h2>Latest Transaction Audit Log</h2><div class="table-wrap" style="max-height:420px"><table class="due-table"><thead><tr><th>Date & Time (IST)</th><th>Employee</th><th>Name</th><th>Action</th><th>Details</th></tr></thead><tbody><?php foreach(array_slice(array_reverse($data['audit_logs']),0,50) as $audit):?><tr><td><?=e(date('d/m/Y H:i:s',strtotime($audit['timestamp'])))?></td><td><?=e((string)$audit['employee_no'])?></td><td><?=e((string)$audit['name'])?></td><td><?=e((string)$audit['action'])?></td><td><?=e((string)$audit['details'])?></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php endif;?></main></div>
 
-<?php if(($currentUser['role']??'')==='admin'):?><div class="modal" id="auxModal"><div class="modal-box" style="width:min(900px,96vw);max-height:92vh;overflow:auto"><h2 id="auxTitle">Add Equipment / Aux Information</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_aux_information"><input type="hidden" name="id" id="auxId" value="0"><?php foreach($data['aux_headers'] as $fieldIndex=>$header):?><label class="field <?=in_array($fieldIndex,[1,3,8],true)?'full':''?>"><?=e((string)$header)?><input name="values[<?=$fieldIndex?>]" id="auxField<?=$fieldIndex?>" <?=in_array($fieldIndex,[0,4],true)?'autocomplete="off"':''?>></label><?php endforeach;?><button type="button" class="btn secondary" onclick="closeModal('auxModal')">Cancel</button><button>Save Information</button></form></div></div><?php endif;?>
-<?php if(($currentUser['role']??'')==='admin'):?><div class="modal" id="checklistItemModal"><div class="modal-box" style="width:min(760px,96vw)"><h2 id="checklistItemTitle">Add Checklist Item</h2><p id="checklistModelLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="save_checklist_item"><input type="hidden" name="template_id" id="checklistTemplateId"><input type="hidden" name="item_id" id="checklistItemId" value="0"><label class="field full">Check Item<input name="check_item" id="checklistItemName" required></label><fieldset class="field full"><legend><b>Applicable Frequencies</b></legend><div class="frequency-choices"><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $frequency=>$label):?><label><input class="checklist-frequency" type="checkbox" name="frequencies[]" value="<?=$frequency?>"> <?=frequencyCode($frequency)?> – <?=$label?></label><?php endforeach;?></div></fieldset><button type="button" class="btn secondary" onclick="closeModal('checklistItemModal')">Cancel</button><button>Save Checklist Item</button></form></div></div><?php endif;?>
-<div class="modal" id="equipmentModal"><div class="modal-box"><h2 id="eqTitle">Add Equipment</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_equipment"><input type="hidden" name="id" id="eqId" value="0"><label class="field full">Equipment Name<input name="name" id="eqName" required></label><label class="field full">Equipment ID<input name="code" id="eqCode" required></label><fieldset class="field full"><legend><b>Applicable PM Frequencies</b></legend><div class="frequency-choices"><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="W"> W – Weekly</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="M"> M – Monthly (every 4 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="Q"> Q – Quarterly (every 12 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="H"> H – Semi-annual (every 26 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="A"> A – Annual (52-week slot)</label></div><small>Frequency codes follow the revised Excel calendar: W, M, Q, H and A. At overlaps, Annual takes priority over Semi-annual, Quarterly, Monthly and Weekly.</small></fieldset><label class="field">Enrollment / First Weekly PM Date<input type="date" name="enrollment_date" id="eqEnrollmentDate" value="<?=($calendarYear===$currentIsoYear?date('Y-m-d'):(new DateTimeImmutable())->setISODate($calendarYear,1)->format('Y-m-d'))?>" required></label><label class="field">Starting Work Week<select name="start_week" id="eqStartWeek" required><?php for($ww=1;$ww<=$weekCount;$ww++):?><option value="<?=$ww?>" <?=$ww===(int)date('W')?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?></option><?php endfor;?></select></label><div class="field full"><small>The date and work week stay aligned. W=1 week, M=4 weeks, Q=12 weeks, H=26 weeks, and A=52 weeks. Saturday is allowed; a Sunday due date advances to Saturday.</small></div><button type="button" class="btn secondary" onclick="closeModal('equipmentModal')">Cancel</button><button>Save and Generate Schedule</button></form></div></div>
+<?php if($canManageMachines):?><div class="modal" id="auxModal"><div class="modal-box" style="width:min(900px,96vw);max-height:92vh;overflow:auto"><h2 id="auxTitle">Add Equipment / Aux Information</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_aux_information"><input type="hidden" name="id" id="auxId" value="0"><?php foreach($data['aux_headers'] as $fieldIndex=>$header):?><label class="field <?=in_array($fieldIndex,[1,3,8],true)?'full':''?>"><?=e((string)$header)?><input name="values[<?=$fieldIndex?>]" id="auxField<?=$fieldIndex?>" <?=$isEngineer && in_array($fieldIndex,[0,5,7],true) ? 'readonly' : ''?> <?=in_array($fieldIndex,[0,4],true)?'autocomplete="off"':''?>></label><?php endforeach;?><button type="button" class="btn secondary" onclick="closeModal('auxModal')">Cancel</button><button>Save Information</button></form></div></div><?php endif;?>
+<?php if($canManageMachines):?><div class="modal" id="checklistItemModal"><div class="modal-box" style="width:min(760px,96vw)"><h2 id="checklistItemTitle">Add Checklist Item</h2><p id="checklistModelLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="save_checklist_item"><input type="hidden" name="template_id" id="checklistTemplateId"><input type="hidden" name="item_id" id="checklistItemId" value="0"><label class="field full">Check Item<input name="check_item" id="checklistItemName" required></label><fieldset class="field full"><legend><b>Applicable Frequencies</b></legend><div class="frequency-choices"><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $frequency=>$label):?><label><input class="checklist-frequency" type="checkbox" name="frequencies[]" value="<?=$frequency?>"> <?=frequencyCode($frequency)?> – <?=$label?></label><?php endforeach;?></div></fieldset><button type="button" class="btn secondary" onclick="closeModal('checklistItemModal')">Cancel</button><button>Save Checklist Item</button></form></div></div><?php endif;?>
+<div class="modal" id="equipmentModal"><div class="modal-box"><h2 id="eqTitle">Add Equipment</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_equipment"><input type="hidden" name="id" id="eqId" value="0"><label class="field full">Equipment Name<input name="name" id="eqName" required></label><label class="field full">Equipment ID<input name="code" id="eqCode" required <?=$isEngineer ? 'readonly' : ''?>></label><fieldset class="field full"><legend><b>Applicable PM Frequencies</b></legend><div class="frequency-choices"><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="W"> W – Weekly</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="M"> M – Monthly (every 4 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="Q"> Q – Quarterly (every 12 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="H"> H – Semi-annual (every 26 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="A"> A – Annual (52-week slot)</label></div><small>Frequency codes follow the revised Excel calendar: W, M, Q, H and A. At overlaps, Annual takes priority over Semi-annual, Quarterly, Monthly and Weekly.</small></fieldset><label class="field">Enrollment / First Weekly PM Date<input type="date" name="enrollment_date" id="eqEnrollmentDate" value="<?=($calendarYear===$currentIsoYear?date('Y-m-d'):(new DateTimeImmutable())->setISODate($calendarYear,1)->format('Y-m-d'))?>" required></label><label class="field">Starting Work Week<select name="start_week" id="eqStartWeek" required><?php for($ww=1;$ww<=$weekCount;$ww++):?><option value="<?=$ww?>" <?=$ww===(int)date('W')?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?></option><?php endfor;?></select></label><div class="field full"><small>The date and work week stay aligned. W=1 week, M=4 weeks, Q=12 weeks, H=26 weeks, and A=52 weeks. Saturday is allowed; a Sunday due date advances to Saturday.</small></div><button type="button" class="btn secondary" onclick="closeModal('equipmentModal')">Cancel</button><button>Save and Generate Schedule</button></form></div></div>
 <div class="modal" id="loginModal"><div class="modal-box"><h2>User Login</h2><form method="post" class="grid"><input type="hidden" name="action" value="login"><label class="field full">Employee No.<input name="employee_no" autocomplete="username" required></label><label class="field full">Password<input type="password" name="password" autocomplete="current-password" required></label><button type="button" class="btn secondary" onclick="closeModal('loginModal')">Cancel</button><button>Log In</button></form></div></div>
 <div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request must be approved by the Administrator before login.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="QA">QA</option><option value="Administrator">Administrator</option></select></label><?php renderUserStationChoices(); ?><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
 <div class="modal" id="completeModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Completion Log Sheet</h2><p id="completionLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="complete_pm"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="return_ww" value="<?=$selectedWeek?>"><input type="hidden" name="id" id="completeId"><input type="hidden" name="week" id="completeWeek"><input type="hidden" name="frequency" id="completeFrequency"><input type="hidden" name="equipment_code" id="completeCode"><input type="hidden" name="callback_key" id="completeCallbackKey" value=""><label class="field">PM Work Date<input type="date" name="completed_on" value="<?=date('Y-m-d')?>" required></label><label class="field">Recorded By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input name="work_order" value="FF ASM 10" readonly></label><div class="field full" id="checklistSection" style="display:none"><h3 id="checklistTitle">PM Checklist</h3><small id="checklistLevelNote" hidden></small><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="checklistBody"></tbody></table></div><small>All displayed items are mandatory. An NG result requires remarks.</small></div><label class="field full">Overall Remarks<textarea name="remarks" rows="3"></textarea></label><button type="button" class="btn secondary" onclick="closeModal('completeModal')">Cancel</button><button>Submit PM Log Sheet</button></form></div></div>
