@@ -1431,9 +1431,15 @@ function renderUserStationChoices(array $selected = []): void {
     </fieldset>
     <?php
 }
+function isApprovedAdministrator(array $user): bool {
+    return ($user['status'] ?? '') === 'approved'
+        && ($user['role'] ?? '') === 'admin'
+        && ($user['designation'] ?? '') === 'Administrator';
+}
+
 function isStationEngineer(array $user): bool {
     return ($user['status'] ?? '') === 'approved'
-        && !in_array($user['role'] ?? '', ['admin', 'qa'], true)
+        && ($user['role'] ?? '') !== 'qa'
         && ($user['designation'] ?? '') === 'Engineer';
 }
 
@@ -1770,7 +1776,7 @@ $manageScheduleUrl = '?view=manage&year='.$calendarYear.($scheduleMonth ? '&mont
 
 $qaRules = array_replace(DEFAULT_QA_RULES, $data['qa_rules'] ?? []);
 $isQa = ($currentUser['role'] ?? '') === 'qa';
-$isAdministrator = ($currentUser['role'] ?? '') === 'admin';
+$isAdministrator = $currentUser !== null && isApprovedAdministrator($currentUser);
 $isEngineer = $currentUser !== null && isStationEngineer($currentUser);
 $canManageMachines = $isAdministrator || $isEngineer;
 $engineerScope = $isEngineer ? engineerStationScope($data, (array)($currentUser['stations'] ?? [])) : [];
@@ -2845,7 +2851,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <?php endforeach; ?>
 </section>
 <?php endif; ?>
-<?php if($view==='dashboard' && ($currentUser['role']??'')==='admin'):?>
+<?php if($view==='dashboard' && $isAdministrator):?>
 <section class="cards">
  <div class="card"><span>Selected Work Week</span><b>WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></b></div>
  <div class="card"><span>Open PM Dues</span><b style="color:var(--red)"><?=$dueThisWeek?></b></div>
@@ -2873,8 +2879,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  </article>
  <?php endforeach;?>
 </section>
-<?php endif;?>
-<?php if($view==='dashboard'):?>
+<?php elseif($view==='dashboard'):?>
 <section class="panel">
  <div class="toolbar"><div><h2 style="margin:0 0 4px">PM Due List — WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></h2><span><?=e($selectedWeekStart->format('M d'))?>–<?=e($selectedWeekEnd->format('M d, Y'))?></span></div><form method="get" style="margin-left:auto"><input type="hidden" name="view" value="dashboard"><input type="hidden" name="year" value="<?=$calendarYear?>"><select name="ww" onchange="this.form.submit()" aria-label="Select Work Week"><?php for($ww=1;$ww<=$weekCount;$ww++):$wwStart=(new DateTimeImmutable())->setISODate($calendarYear,$ww);?><option value="<?=$ww?>" <?=$ww===$selectedWeek?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?> · <?=e($wwStart->format('M d'))?>–<?=e($wwStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select></form><input id="dueSearch" class="search" placeholder="Search equipment name..."><select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select><button type="button" id="soundAlarmButton" class="btn secondary" onclick="toggleOverdueAlarm()">Due Alarm ON</button></div>
  <div class="table-wrap" style="max-height:none"><table class="due-table" id="dueTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Due Date</th><th>Frequency Level</th><th>Status</th><th>Action</th></tr></thead><tbody>
@@ -2911,13 +2916,13 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   </form>
   <input id="search" class="search" placeholder="Search equipment name...">
   <select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select>
-  <?php if(($currentUser['role']??'')==='admin'):?>
+  <?php if($isAdministrator):?>
   <button onclick="openEquipment()">+ Add Equipment</button>
   <?php endif;?>
   <button class="btn secondary" onclick="printSchedule()">Print / Save PDF</button>
   <button class="btn secondary" onclick="exportScheduleExcel()">Export Excel</button>
   <button class="btn secondary" onclick="exportCsv()">Export CSV</button>
-  <?php if(($currentUser['role']??'')==='admin'):?>
+  <?php if($isAdministrator):?>
   <form method="post" onsubmit="return confirm('Restore the original reference schedule? Completion logs and changes will be removed.')" style="margin-left:auto"><input type="hidden" name="action" value="reset_data"><button class="btn danger">Reset</button></form>
   <?php elseif(!$canManageMachines):?><span class="badge f-M" style="margin-left:auto">Read-only schedule</span><?php endif;?>
  </div>
@@ -3252,7 +3257,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  </div>
  <?php endif; ?>
 </section>
-<?php elseif($view==='configuration'):?>
+<?php elseif($view==='configuration' && $isAdministrator):?>
 <section class="panel" style="margin-top:16px" id="qa-settings">
  <h2>System Configuration</h2>
  <h3>QA Approval Settings</h3>
@@ -3266,14 +3271,14 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   <button>Save QA Settings</button>
  </form>
 </section>
-<?php else:?>
+<?php elseif($view==='admin' && $isAdministrator):?>
 <section class="panel"><h2>PM Email Notifications</h2><p>Automatic due-list emails are sent to approved employees who have a valid email address and enabled notifications, at 8:00 a.m. India time, 7 days before the due date, 2 days before, and daily from the due date until closure. Each email lists the due date.</p><div style="display:flex;gap:12px;flex-wrap:wrap"><form method="post"><input type="hidden" name="action" value="send_test_email"><button class="btn secondary">Send Brevo API Test Email to Admin</button></form><form method="post"><input type="hidden" name="action" value="send_due_email"><button>Send Due Email Now</button></form></div><small>Brevo test recipient: <?=e((string)($currentUser['email']??'No Admin email set — update My Profile first'))?>. The Brevo test works even when there are no due PM items.</small></section>
 <section class="panel" id="userAccounts" style="margin-top:16px"><h2>User Enrollment Approval and Accounts</h2><div class="table-wrap" style="max-height:none"><table class="due-table"><thead><tr><th>Photo</th><th>Name</th><th>Employee No.</th><th>Email</th><th>Notify</th><th>Designation</th><th>Station</th><th>Requested</th><th>Status</th><th>Approval / Password Reset</th></tr></thead><tbody>
 <?php foreach($data['users'] as $user):if((int)$user['id']===(int)$currentUser['id'])continue;?><tr><td><?php if(!empty($user['photo'])):?><img class="approval-photo" src="<?=e($user['photo'])?>" alt="<?=e($user['name'])?> photo"><?php else:?>No photo<?php endif;?></td><td><?=e($user['name'])?></td><td><?=e($user['employee_no'])?></td><td><?=e((string)($user['email']??''))?></td><td><?=!empty($user['email_notifications'])?'Yes':'No'?></td><td><?=e($user['designation'])?></td>
 <td>
  <?php $userStations = is_array($user['stations'] ?? null) ? $user['stations'] : []; ?>
  <?=e($userStations ? implode(', ', $userStations) : 'Unassigned')?>
- <?php if (($currentUser['role'] ?? '') === 'admin'): ?>
+ <?php if ($isAdministrator): ?>
  <details class="station-editor">
   <summary>Edit Stations</summary>
   <form method="post">
