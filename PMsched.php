@@ -2305,7 +2305,7 @@ $selectedWeek=max(1,min($weekCount,(int)($_GET['ww']??($calendarYear<$currentIso
 $requestedView=(string)($_GET['view']??'dashboard');
 $canConfigure = ($currentUser['role'] ?? '') === 'admin';
 $isAdministrator=(($currentUser['role']??'')==='admin' || ($currentUser['designation']??'')==='Administrator');
-$view=$requestedView==='configuration' && $canConfigure ? 'configuration' : (in_array($requestedView,['manage','profile','records','procedure'],true) ? $requestedView : ((in_array($requestedView,['admin','aux','checklists','kpi'],true) && $isAdministrator) ? $requestedView : 'dashboard'));
+$view=$requestedView==='configuration' && $canConfigure ? 'configuration' : (in_array($requestedView,['manage','profile','records','completed','procedure'],true) ? $requestedView : ((in_array($requestedView,['admin','aux','checklists','kpi'],true) && $isAdministrator) ? $requestedView : 'dashboard'));
 $scheduled=$done=$overdue=0;
 foreach ($calendarMachines as $eq) foreach ($eq['schedule'] as $i=>$f) if ($f!=='') {
     $scheduled++; $key=$eq['id'].'-'.($i+1);
@@ -2454,22 +2454,24 @@ $dueThisWeek=count($dueItems);
 $selectedOverdue=count(array_filter($dueItems,fn($item)=>$item['due_date']<date('Y-m-d')));
 $selectedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$selectedWeek);
 $selectedWeekEnd=$selectedWeekStart->modify('+6 days');
-// Dashboard archive: finalized PM logs for the selected calendar year.
+// Finalized PM logs for the selected calendar year.
 // QA submissions still awaiting review live in qa_reviews and are intentionally excluded.
-$dashboardCompletedPmItems = [];
-$dashboardEquipmentById = [];
-foreach ($calendarMachines as $completedEquipment) $dashboardEquipmentById[(int)$completedEquipment['id']] = $completedEquipment;
-foreach (($data['logs'] ?? []) as $completedLogIndex => $completedLog) {
-    if ((int)($completedLog['year'] ?? APP_YEAR) !== $calendarYear) continue;
-    $completedEquipment = $dashboardEquipmentById[(int)($completedLog['equipment_id'] ?? 0)] ?? null;
-    $dashboardCompletedPmItems[] = [
-        'log_index' => (int)$completedLogIndex,
-        'log' => $completedLog,
-        'name' => (string)($completedEquipment['name'] ?? $completedLog['equipment_code'] ?? 'Machine'),
-        'code' => (string)($completedLog['equipment_code'] ?? $completedEquipment['code'] ?? ''),
-    ];
+if ($view === 'completed') {
+    $completedPmItems = [];
+    $completedEquipmentById = [];
+    foreach ($calendarMachines as $completedEquipment) $completedEquipmentById[(int)$completedEquipment['id']] = $completedEquipment;
+    foreach (($data['logs'] ?? []) as $completedLogIndex => $completedLog) {
+        if ((int)($completedLog['year'] ?? APP_YEAR) !== $calendarYear) continue;
+        $completedEquipment = $completedEquipmentById[(int)($completedLog['equipment_id'] ?? 0)] ?? null;
+        $completedPmItems[] = [
+            'log_index' => (int)$completedLogIndex,
+            'log' => $completedLog,
+            'name' => (string)($completedEquipment['name'] ?? $completedLog['equipment_code'] ?? 'Machine'),
+            'code' => (string)($completedLog['equipment_code'] ?? $completedEquipment['code'] ?? ''),
+        ];
+    }
+    usort($completedPmItems, fn($a,$b) => strcmp((string)($b['log']['created_at'] ?? ''), (string)($a['log']['created_at'] ?? '')));
 }
-usort($dashboardCompletedPmItems, fn($a,$b) => strcmp((string)($b['log']['created_at'] ?? ''), (string)($a['log']['created_at'] ?? '')));
 
 $recordEquipmentId=max(0,(int)($_GET['equipment_id']??0));
 $recordWorkWeek=max(0,min($weekCount,(int)($_GET['record_ww']??0)));
@@ -2633,7 +2635,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </body></html><?php exit; endif;?>
 <aside class="app-sidebar">
 <?php if($currentUser):?><div class="sidebar-user"><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div></div><?php endif;?>
-<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin">Admin Approval</a><a class="<?=$view==='aux'?'active':''?>" href="?view=aux">Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists">PM Checklists</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><a href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
+<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><?=($currentUser['role']??'')==='admin'?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>">Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin">Admin Approval</a><a class="<?=$view==='aux'?'active':''?>" href="?view=aux">Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists">PM Checklists</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><a href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
 <div class="sidebar-logout"><?php if($currentUser):?><form method="post"><input type="hidden" name="action" value="logout"><button class="btn">Log Out</button></form><?php endif;?></div>
 </aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
@@ -2691,18 +2693,18 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="card"><span>Overdue</span><b style="color:var(--red)"><?=$selectedOverdue?></b></div>
 </section>
 <?php endif;?>
-<?php if($view==='dashboard'):?>
+<?php if($view==='completed'):?>
 <section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">Completed PMs — <?=e((string)$calendarYear)?></h2><span>Finalized PM completion records for this year. Select Print / Download PDF to save an individual completed log sheet.</span></div><span class="badge status-done" id="completedPmCount"><?=count($dashboardCompletedPmItems)?> Completed PM<?=count($dashboardCompletedPmItems)===1?'':'s'?></span></div>
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">Completed PM Records — <?=e((string)$calendarYear)?></h2><span>Finalized PM completion records for this year. Select Print / Download PDF to save an individual completed log sheet.</span></div><span class="badge status-done" id="completedPmCount"><?=count($completedPmItems)?> Completed PM<?=count($completedPmItems)===1?'':'s'?></span></div>
  <div class="toolbar" style="justify-content:flex-end;gap:8px;margin:10px 0"><select id="completedWeekFilter" aria-label="Filter completed PMs by work week"><option value="">All Work Weeks</option><?php for($completedWeek=1;$completedWeek<=$weekCount;$completedWeek++):$completedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$completedWeek);?><option value="<?=$completedWeek?>">WW<?=str_pad((string)$completedWeek,2,'0',STR_PAD_LEFT)?> · <?=e($completedWeekStart->format('M d'))?>–<?=e($completedWeekStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select><input id="completedPmSearch" class="search" placeholder="Search equipment name..." aria-label="Search completed PM equipment"><select id="completedEquipmentFilter" aria-label="Filter completed PMs by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select></div>
  <div class="table-wrap" style="max-height:460px"><table class="due-table" id="completedPmTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Week</th><th>Completed Date</th><th>Completed By</th><th>Action</th></tr></thead><tbody>
- <?php if(!$dashboardCompletedPmItems):?><tr><td colspan="7" style="text-align:center;padding:24px">No completed PM records for <?=e((string)$calendarYear)?>.</td></tr><?php endif;?>
- <?php foreach($dashboardCompletedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='dashboardCompletedSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];$completedRowWeek=(int)($completedLog['week']??0);?>
+ <?php if(!$completedPmItems):?><tr><td colspan="7" style="text-align:center;padding:24px">No completed PM records for <?=e((string)$calendarYear)?>.</td></tr><?php endif;?>
+ <?php foreach($completedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='completedPmSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];$completedRowWeek=(int)($completedLog['week']??0);?>
  <tr data-week="<?=$completedRowWeek?>" data-code="<?=e(strtolower($completedItem['code']))?>" data-search="<?=e(strtolower($completedItem['name'].' '.$completedItem['code'].' '.($completedLog['technician']??'').' '.$completedRowWeek))?>"><td><?=$completedIndex+1?></td><td><b><?=e($completedItem['name'])?></b></td><td><?=e($completedItem['code'])?></td><td><?=e((string)$completedLog['year'])?> · WW<?=str_pad((string)($completedLog['week']??0),2,'0',STR_PAD_LEFT)?></td><td><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></td><td><?=e((string)($completedLog['technician']??'—'))?></td><td><button type="button" class="btn secondary" onclick="printRecord('<?=e($completedSheetId)?>')">Print / Download PDF</button></td></tr>
  <?php endforeach;?>
  </tbody></table></div>
- <?php foreach($dashboardCompletedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='dashboardCompletedSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];$completedQa=$completedLog['qa_approval']??null;?>
- <article class="record-sheet dashboard-print-source" id="<?=e($completedSheetId)?>" style="display:none">
+ <?php foreach($completedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='completedPmSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];$completedQa=$completedLog['qa_approval']??null;?>
+ <article class="record-sheet completed-pm-print-source" id="<?=e($completedSheetId)?>" style="display:none">
   <h3><?=e($completedItem['code'])?> — PM Completion Log Sheet</h3><p><?=e($completedItem['name'])?> · <?=e((string)($completedLog['year']??''))?> WW<?=str_pad((string)($completedLog['week']??0),2,'0',STR_PAD_LEFT)?> · <?=e(frequencyName((string)($completedLog['frequency']??'')))?></p>
   <div class="record-meta"><div><b>Machine</b><br><?=e($completedItem['name'])?></div><div><b>Equipment ID</b><br><?=e($completedItem['code'])?></div><div><b>PM Work Date</b><br><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($completedLog['frequency']??'')).' – '.frequencyName((string)($completedLog['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($completedLog['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($completedLog['created_at'])?date('d/m/Y H:i:s',strtotime($completedLog['created_at'])):'—')?></div><div><b>Reference Document #</b><br><?=e((string)($completedLog['work_order']??'FF ASM 10'))?></div><div><b>Overall Remarks</b><br><?=e((string)($completedLog['remarks']??'—'))?></div></div>
   <?php if(is_array($completedQa)):?><div class="record-meta"><div><b>QA Approved By</b><br><?=e((string)($completedQa['reviewer']??'—'))?></div><div><b>QA Approval Date (IST)</b><br><?=e(!empty($completedQa['reviewed_at'])?date('d/m/Y H:i:s',strtotime($completedQa['reviewed_at'])):'—')?></div><div><b>QA Remarks</b><br><?=e((string)($completedQa['comment']??'—'))?></div></div><?php endif;?>
@@ -3233,13 +3235,13 @@ function printAllRecords(){printRecordContent(document.getElementById('recordRes
 function printRecordContent(source,title){
  if(!source)return;
  const content=source.cloneNode(true);
- // Completed PM sheets are stored in hidden dashboard source articles. The
+ // Completed PM sheets are stored in hidden source articles. The
  // cloned root itself also carries display:none, so clear it before printing.
  content.removeAttribute('style');
- content.classList.remove('dashboard-print-source');
- content.querySelectorAll('.dashboard-print-source').forEach(element=>{
+ content.classList.remove('completed-pm-print-source');
+ content.querySelectorAll('.completed-pm-print-source').forEach(element=>{
   element.removeAttribute('style');
-  element.classList.remove('dashboard-print-source');
+  element.classList.remove('completed-pm-print-source');
  });
  content.querySelectorAll('[style]').forEach(element=>{
   if(element.style.display==='none') element.style.removeProperty('display');
