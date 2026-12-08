@@ -1779,7 +1779,10 @@ $isQa = ($currentUser['role'] ?? '') === 'qa';
 $isAdministrator = $currentUser !== null && isApprovedAdministrator($currentUser);
 $isEngineer = $currentUser !== null && isStationEngineer($currentUser);
 $canManageMachines = $isAdministrator || $isEngineer;
-$engineerScope = $isEngineer ? engineerStationScope($data, (array)($currentUser['stations'] ?? [])) : [];
+$engineerStations = $isEngineer
+    ? array_intersect(USER_STATIONS, array_filter((array)($currentUser['stations'] ?? []), 'is_string'))
+    : [];
+$engineerScope = $isEngineer ? engineerStationScope($data, $engineerStations) : [];
 $canSubmitPm = $currentUser !== null && !$isQa;
 $_SESSION['pm_form_token'] ??= bin2hex(random_bytes(32));
 $pmFormToken = $_SESSION['pm_form_token'];
@@ -1891,7 +1894,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $review = $data['qa_reviews'][(string)($_POST['callback_key'] ?? '')] ?? [];
             requireEngineerAccess(isset($engineerScope['equipment'][(int)($review['log']['equipment_id'] ?? 0)]));
         }
-        if ($action === 'save_aux_information') {
+        if ($action === 'save_aux_information' && $id !== 0) {
             requireEngineerAccess(isset($engineerScope['aux'][$id]));
             foreach ([0, 5, 7] as $fixedField) {
                 requireEngineerAccess(trim((string)($_POST['values'][$fixedField] ?? '')) === $engineerScope['aux'][$id][$fixedField]);
@@ -2139,7 +2142,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'save_aux_information') {
         $id=(int)($_POST['id']??0); $postedValues=is_array($_POST['values']??null)?$_POST['values']:[]; $values=[];
         for ($i=0;$i<count($data['aux_headers']);$i++) $values[]=trim((string)($postedValues[$i]??''));
-        if (!array_filter($values,fn($value)=>$value!=='')) setFlash('Enter at least one equipment or auxiliary information value.');
+        $machineIdAvailable = true;
+        if ($isEngineer && $id === 0) {
+            requireEngineerAccess(in_array($values[5], $engineerStations, true));
+            $machineId = normalizedMachineId($values[0]);
+            // An Aux entry must not bring an existing machine into the Engineer's scope.
+            foreach ($data['aux_information'] as $row) {
+                if (normalizedMachineId(normalizeAuxInformationRow($row['values'] ?? [])[0]) === $machineId) {
+                    $machineIdAvailable = false;
+                    break;
+                }
+            }
+            foreach ($data['equipment'] as $machine) {
+                if (normalizedMachineId($machine['code']) === $machineId) {
+                    $machineIdAvailable = false;
+                    break;
+                }
+            }
+        }
+        if ($isEngineer && $id === 0 && ($values[0] === '' || $values[1] === '')) {
+            setFlash('Enter a Machine ID and Machine Name.');
+        } elseif (!$machineIdAvailable) {
+            setFlash('That Machine ID is already in use. Ask an Administrator to update the existing record.');
+        } elseif (!array_filter($values,fn($value)=>$value!=='')) setFlash('Enter at least one equipment or auxiliary information value.');
         elseif ($id===0) {
             $id=$data['next_aux_id']++; $data['aux_information'][]=['id'=>$id,'values'=>$values];
             auditAction($data,$currentUser,'ADD_AUX_INFORMATION','Equipment / Aux Information record '.$id.' added.'); saveData($data); setFlash('Equipment / Aux Information record added.');
@@ -2803,7 +2828,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
 <?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?>
-<?php if ($isEngineer && !array_intersect(USER_STATIONS, array_filter((array)($currentUser['stations'] ?? []), 'is_string'))): ?>
+<?php if ($isEngineer && !$engineerStations): ?>
 <div class="flash">Ask an administrator to assign your station before you can access machine records.</div>
 <?php endif;?>
 <?php if ($view === 'dashboard' && $dashboardCallbackItems): ?>
@@ -3026,7 +3051,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </section>
 <?php elseif($view==='aux'):?>
 <section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">Equipment / Aux Information</h2><span>Equipment master list</span></div><?php if($isAdministrator):?><button type="button" style="margin-left:auto" onclick="openAuxInformation()">+ Add Information</button><?php endif;?></div>
+ <div class="toolbar"><div><h2 style="margin:0 0 4px">Equipment / Aux Information</h2><span>Equipment master list</span></div><?php if($isAdministrator || $engineerStations):?><button type="button" style="margin-left:auto" onclick="openAuxInformation()">+ Add Information</button><?php endif;?></div>
  <div class="toolbar"><label>Machine ID <select id="auxMachineIdFilter"><option value="">All Machine IDs</option><?php foreach($auxMachineIds as $option):?><option value="<?=e(strtolower($option))?>"><?=e($option)?></option><?php endforeach;?></select></label><label>Category <select id="auxCategoryFilter"><option value="">All Categories</option><?php foreach($auxCategories as $option):?><option value="<?=e(strtolower($option))?>"><?=e($option)?></option><?php endforeach;?></select></label><label>Machine Name <select id="auxMachineNameFilter"><option value="">All Machine Names</option><?php foreach($auxMachineNames as $option):?><option value="<?=e(strtolower($option))?>"><?=e($option)?></option><?php endforeach;?></select></label><button type="button" class="btn secondary" onclick="resetAuxFilters()">Reset Filters</button><button type="button" class="btn secondary" onclick="printAuxInformation()">Export PDF</button><button type="button" class="btn secondary" onclick="exportAuxExcel()">Export Excel</button></div>
  <div class="table-wrap" style="max-height:72vh"><table class="due-table" id="auxTable" style="min-width:1700px"><thead><tr><th>No.</th><?php foreach($data['aux_headers'] as $header):?><th><?=e((string)$header)?></th><?php endforeach;?><th>Action</th></tr></thead><tbody>
  <?php foreach($data['aux_information'] as $index=>$auxRow):$values=normalizeAuxInformationRow(is_array($auxRow['values']??null)?$auxRow['values']:[]);?><tr data-machine-id="<?=e(strtolower($values[0]))?>" data-machine-name="<?=e(strtolower($values[1]))?>" data-category="<?=e(strtolower($values[4]))?>"><td><?=$index+1?></td><?php foreach($values as $value):?><td><?=e((string)$value)?></td><?php endforeach;?><td><div class="actions"><button type="button" class="small" onclick='openAuxInformation(<?=json_encode(['id'=>(int)$auxRow['id'],'values'=>$values],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><?php if($isAdministrator):?><form method="post" onsubmit="return confirm('Delete this Equipment / Aux Information record?')"><input type="hidden" name="action" value="delete_aux_information"><input type="hidden" name="id" value="<?=(int)$auxRow['id']?>"><button class="small btn danger">Delete</button></form><?php endif;?></div></td></tr><?php endforeach;?>
@@ -3295,7 +3320,13 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <section class="panel" style="margin-top:16px"><h2>Latest Transaction Audit Log</h2><div class="table-wrap" style="max-height:420px"><table class="due-table"><thead><tr><th>Date & Time (IST)</th><th>Employee</th><th>Name</th><th>Action</th><th>Details</th></tr></thead><tbody><?php foreach(array_slice(array_reverse($data['audit_logs']),0,50) as $audit):?><tr><td><?=e(date('d/m/Y H:i:s',strtotime($audit['timestamp'])))?></td><td><?=e((string)$audit['employee_no'])?></td><td><?=e((string)$audit['name'])?></td><td><?=e((string)$audit['action'])?></td><td><?=e((string)$audit['details'])?></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php endif;?></main></div>
 
-<?php if($canManageMachines):?><div class="modal" id="auxModal"><div class="modal-box" style="width:min(900px,96vw);max-height:92vh;overflow:auto"><h2 id="auxTitle">Add Equipment / Aux Information</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_aux_information"><input type="hidden" name="id" id="auxId" value="0"><?php foreach($data['aux_headers'] as $fieldIndex=>$header):?><label class="field <?=in_array($fieldIndex,[1,3,8],true)?'full':''?>"><?=e((string)$header)?><input name="values[<?=$fieldIndex?>]" id="auxField<?=$fieldIndex?>" <?=$isEngineer && in_array($fieldIndex,[0,5,7],true) ? 'readonly' : ''?> <?=in_array($fieldIndex,[0,4],true)?'autocomplete="off"':''?>></label><?php endforeach;?><button type="button" class="btn secondary" onclick="closeModal('auxModal')">Cancel</button><button>Save Information</button></form></div></div><?php endif;?>
+<?php if($canManageMachines):?><div class="modal" id="auxModal"><div class="modal-box" style="width:min(900px,96vw);max-height:92vh;overflow:auto"><h2 id="auxTitle">Add Equipment / Aux Information</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_aux_information"><input type="hidden" name="id" id="auxId" value="0"><?php foreach($data['aux_headers'] as $fieldIndex=>$header):?><label class="field <?=in_array($fieldIndex,[1,3,8],true)?'full':''?>"><?=e((string)$header)?><input name="values[<?=$fieldIndex?>]" id="auxField<?=$fieldIndex?>" <?=in_array($fieldIndex,[0,4],true)?'autocomplete="off"':''?>>
+<?php if ($isEngineer && $fieldIndex === 5): ?>
+<select name="values[5]" id="auxAddStation" hidden disabled>
+ <option value="">Select Station</option>
+ <?php foreach ($engineerStations as $station): ?><option value="<?=e($station)?>"><?=e($station)?></option><?php endforeach; ?>
+</select>
+<?php endif; ?></label><?php endforeach;?><button type="button" class="btn secondary" onclick="closeModal('auxModal')">Cancel</button><button>Save Information</button></form></div></div><?php endif;?>
 <?php if($canManageMachines):?><div class="modal" id="checklistItemModal"><div class="modal-box" style="width:min(760px,96vw)"><h2 id="checklistItemTitle">Add Checklist Item</h2><p id="checklistModelLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="save_checklist_item"><input type="hidden" name="template_id" id="checklistTemplateId"><input type="hidden" name="item_id" id="checklistItemId" value="0"><label class="field full">Check Item<input name="check_item" id="checklistItemName" required></label><fieldset class="field full"><legend><b>Applicable Frequencies</b></legend><div class="frequency-choices"><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $frequency=>$label):?><label><input class="checklist-frequency" type="checkbox" name="frequencies[]" value="<?=$frequency?>"> <?=frequencyCode($frequency)?> – <?=$label?></label><?php endforeach;?></div></fieldset><button type="button" class="btn secondary" onclick="closeModal('checklistItemModal')">Cancel</button><button>Save Checklist Item</button></form></div></div><?php endif;?>
 <div class="modal" id="equipmentModal"><div class="modal-box"><h2 id="eqTitle">Add Equipment</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_equipment"><input type="hidden" name="id" id="eqId" value="0"><label class="field full">Equipment Name<input name="name" id="eqName" required></label><label class="field full">Equipment ID<input name="code" id="eqCode" required <?=$isEngineer ? 'readonly' : ''?>></label><fieldset class="field full"><legend><b>Applicable PM Frequencies</b></legend><div class="frequency-choices"><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="W"> W – Weekly</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="M"> M – Monthly (every 4 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="Q"> Q – Quarterly (every 12 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="H"> H – Semi-annual (every 26 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="A"> A – Annual (52-week slot)</label></div><small>Frequency codes follow the revised Excel calendar: W, M, Q, H and A. At overlaps, Annual takes priority over Semi-annual, Quarterly, Monthly and Weekly.</small></fieldset><label class="field">Enrollment / First Weekly PM Date<input type="date" name="enrollment_date" id="eqEnrollmentDate" value="<?=($calendarYear===$currentIsoYear?date('Y-m-d'):(new DateTimeImmutable())->setISODate($calendarYear,1)->format('Y-m-d'))?>" required></label><label class="field">Starting Work Week<select name="start_week" id="eqStartWeek" required><?php for($ww=1;$ww<=$weekCount;$ww++):?><option value="<?=$ww?>" <?=$ww===(int)date('W')?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?></option><?php endfor;?></select></label><div class="field full"><small>The date and work week stay aligned. W=1 week, M=4 weeks, Q=12 weeks, H=26 weeks, and A=52 weeks. Saturday is allowed; a Sunday due date advances to Saturday.</small></div><button type="button" class="btn secondary" onclick="closeModal('equipmentModal')">Cancel</button><button>Save and Generate Schedule</button></form></div></div>
 <div class="modal" id="loginModal"><div class="modal-box"><h2>User Login</h2><form method="post" class="grid"><input type="hidden" name="action" value="login"><label class="field full">Employee No.<input name="employee_no" autocomplete="username" required></label><label class="field full">Password<input type="password" name="password" autocomplete="current-password" required></label><button type="button" class="btn secondary" onclick="closeModal('loginModal')">Cancel</button><button>Log In</button></form></div></div>
@@ -3434,6 +3465,20 @@ function openAuxInformation(record=null){
  document.getElementById('auxTitle').textContent=record?'Edit Equipment / Aux Information':'Add Equipment / Aux Information';
  document.getElementById('auxId').value=record?record.id:0;
  for(let i=0;i<<?=count($data['aux_headers'])?>;i++)document.getElementById('auxField'+i).value=record&&record.values?record.values[i]||'':'';
+ const stationSelect = document.getElementById('auxAddStation');
+ if (stationSelect) {
+  const editing = Boolean(record);
+  const stationField = document.getElementById('auxField5');
+  stationField.hidden = stationField.disabled = !editing;
+  stationField.readOnly = true;
+  stationSelect.hidden = stationSelect.disabled = editing;
+  stationSelect.required = !editing;
+  stationSelect.selectedIndex = stationSelect.options.length === 2 ? 1 : 0;
+  document.getElementById('auxField0').readOnly = editing;
+  document.getElementById('auxField7').readOnly = editing;
+  document.getElementById('auxField0').required = !editing;
+  document.getElementById('auxField1').required = !editing;
+ }
  modal.classList.add('show');
 }
 function openChecklistItem(templateId,modelNumber,item=null){const modal=document.getElementById('checklistItemModal');if(!modal)return;document.getElementById('checklistItemTitle').textContent=item?'Edit Checklist Item':'Add Checklist Item';document.getElementById('checklistModelLabel').textContent='Model Number: '+modelNumber;document.getElementById('checklistTemplateId').value=templateId;document.getElementById('checklistItemId').value=item?item.id:0;document.getElementById('checklistItemName').value=item?item.check_item:'';document.querySelectorAll('.checklist-frequency').forEach(box=>box.checked=item&&(item.frequencies||[]).includes(box.value));modal.classList.add('show')}
