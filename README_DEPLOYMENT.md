@@ -8,7 +8,8 @@
 - If PostgreSQL already contains application data, the importer skips the seed and does not overwrite it.
 - Preserves existing password hashes; deployment does not reset the ADMIN password.
 - Keeps uploaded personnel photos on the existing Render persistent disk at `/var/data/pm_user_photos`.
-- Runs reminder processing daily at 08:00 `Asia/Kolkata` (Ahmedabad time).
+- Runs reminders from 08:00 `Asia/Kolkata` (Ahmedabad time), with a scheduled check every 15 minutes to recover from restarts or send failures until the day’s run succeeds. Check `/var/data/pm-reminders.log` for run results.
+- Sends reminders 7 days and 2 days before the due date, then daily from the due date until the PM completion is finalized.
 - Uses Brevo API settings from Render environment variables; no API key is included.
 
 ## CRITICAL DATA SECURITY WARNING

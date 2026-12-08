@@ -565,21 +565,18 @@ function sendBrevoTransactionalEmail(string $recipient, string $recipientName, s
 function sendDueEmailNotifications(array &$data, bool $force=false): array {
     $today=date('Y-m-d');
     $todayDate=new DateTimeImmutable($today);
-    $currentIsoYear=(int)date('o');
     $completed=[];
     foreach (($data['logs']??[]) as $log) {
-        $completed[(int)($log['year']??0).'|'.(int)($log['equipment_id']??0).'|'.(int)($log['week']??0)]=true;
+        $completed[(int)($log['year']??APP_YEAR).'|'.(int)($log['equipment_id']??0).'|'.(int)($log['week']??0)]=true;
     }
 
-    // Three independent reminder stages. Each task/recipient/stage has its own
-    // delivery key, so a daily cron retry cannot resend a successful reminder.
-    $stages=[7=>'7-DAY ADVANCE REMINDER',2=>'2-DAY ADVANCE REMINDER',0=>'DUE TODAY'];
+    // Keep one delivery key per day, recipient and task so overdue items can recur daily.
+    $stages=[7=>'7-DAY ADVANCE REMINDER',2=>'2-DAY ADVANCE REMINDER',0=>'DUE TODAY',-1=>'OVERDUE — OPEN UNTIL CLOSURE'];
     $pending=[];
     if (!isset($data['email_delivery']) || !is_array($data['email_delivery'])) $data['email_delivery']=[];
 
-    // A reminder 7 days ahead can fall in the next ISO year, so scan this year and the next.
-    foreach ([$currentIsoYear,$currentIsoYear+1] as $year) {
-        if (!in_array($year,PM_CALENDAR_YEARS,true)) continue;
+    // Include open items from earlier calendar years after the new year starts.
+    foreach (PM_CALENDAR_YEARS as $year) {
         $weeks=calendarWeekCount($year);
         foreach (($data['equipment']??[]) as $eq) {
             $equipmentId=(int)($eq['id']??0);
@@ -589,8 +586,8 @@ function sendDueEmailNotifications(array &$data, bool $force=false): array {
                 if ($frequency==='' || $dueDate==='' || !preg_match('/^\d{4}-\d{2}-\d{2}$/',$dueDate)) continue;
                 if (isset($completed[$year.'|'.$equipmentId.'|'.$week])) continue;
                 $daysRemaining=(int)$todayDate->diff(new DateTimeImmutable($dueDate))->format('%r%a');
-                if (!array_key_exists($daysRemaining,$stages)) continue;
-                $stage=$daysRemaining;
+                $stage=max(-1,$daysRemaining);
+                if (!isset($stages[$stage])) continue;
                 $taskKey=$year.'|'.$equipmentId.'|'.$dueDate.'|'.$stage;
                 $pending[$stage][$taskKey]=[
                     'equipment_id'=>$equipmentId,
@@ -622,9 +619,9 @@ function sendDueEmailNotifications(array &$data, bool $force=false): array {
             $subject='PM '.$stageLabel.' - '.count($undelivered).' item(s)';
             $lines=[];
             foreach ($undelivered as $task) {
-                $lines[]=$task['code'].' | '.$task['name'].' | Due: '.$task['due_date'].' | '.$task['frequency'];
+                $lines[]=$task['code'].' | '.$task['name'].' | Due date: '.$task['due_date'].' | '.$task['frequency'];
             }
-            $message="Preventive Maintenance Reminder\n\nReminder type: ".$stageLabel."\n\n".implode("\n",$lines)."\n\nGenerated: ".date('d/m/Y H:i:s').' IST';
+            $message="Preventive Maintenance Reminder\n\nReminder type: ".$stageLabel."\n\n".implode("\n",$lines)."\n\nOpen PMs receive a daily reminder from the due date until closure.\n\nGenerated: ".date('d/m/Y H:i:s').' IST';
             $result=sendBrevoTransactionalEmail($email,(string)($user['name']??''),$subject,$message);
             if ($result['ok']) {
                 $sent++;
@@ -1431,19 +1428,6 @@ function saveEnrollmentPhoto(string $field='photo'): array {
     return ['pm_user_photos/'.$filename, ''];
 }
 
-// Render runs this file in CLI mode from its daily cron task. It uses the same
-// PostgreSQL state and Brevo API configuration as the web service.
-if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
-    $cronData=loadData();
-    $cronResult=sendDueEmailNotifications($cronData,false);
-    if ($cronResult['sent']>0 || $cronResult['failed']>0) {
-        $cronData['audit_logs'][]=['timestamp'=>date('c'),'user_id'=>null,'employee_no'=>'SYSTEM','name'=>'System','action'=>'SCHEDULED_PM_REMINDERS','details'=>'Items: '.$cronResult['due'].', emails accepted: '.$cronResult['sent'].', failed: '.$cronResult['failed'].'.'];
-    }
-    saveData($cronData);
-    echo 'PM reminder run ('.date('c').'): items='.$cronResult['due'].', emails_accepted='.$cronResult['sent'].', failed='.$cronResult['failed'].PHP_EOL;
-    exit(($cronResult['failed']??0)>0 ? 1 : 0);
-}
-
 // Serialize the JSON read/modify/write cycle (local JSON mode only; PostgreSQL uses revision checks).
 if (!pm_db_enabled()) {
     $dataLock = fopen(DATA_FILE . '.lock', 'c');
@@ -1678,6 +1662,21 @@ $currentUser=isset($_SESSION['user_id']) ? findUser($data,(int)$_SESSION['user_i
 if ($currentUser && ($currentUser['status']??'')!=='approved') { unset($_SESSION['user_id']); $currentUser=null; }
 
 importPmCalendar($data);
+
+// Scheduled and manual reminders use the same loaded calendar and completion records.
+if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
+    $runDate=date('Y-m-d');
+    if (($data['last_successful_reminder_date']??'')===$runDate) exit(0);
+
+    $cronResult=sendDueEmailNotifications($data);
+    if ($cronResult['sent']>0 || $cronResult['failed']>0) {
+        $data['audit_logs'][]=['timestamp'=>date('c'),'user_id'=>null,'employee_no'=>'SYSTEM','name'=>'System','action'=>'SCHEDULED_PM_REMINDERS','details'=>'Items: '.$cronResult['due'].', emails accepted: '.$cronResult['sent'].', failed: '.$cronResult['failed'].'.'];
+    }
+    if ($cronResult['failed']===0) $data['last_successful_reminder_date']=$runDate;
+    saveData($data);
+    echo 'PM reminder run ('.date('c').'): items='.$cronResult['due'].', emails_accepted='.$cronResult['sent'].', failed='.$cronResult['failed'].PHP_EOL;
+    exit($cronResult['failed']>0 ? 1 : 0);
+}
 
 // Machine REST API: read-only, token-protected JSON endpoints.
 if (isset($_GET['api']) || preg_match('~/api/machines(?:/|$)~', (string)(parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH) ?? ''))) {
@@ -2954,8 +2953,40 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php elseif($view==='procedure'):
  $procedures = $data['procedures'] ?? [];
  uasort($procedures, fn($a,$b) => strnatcasecmp($a['title'].' '.$a['machine'], $b['title'].' '.$b['machine']));
- $selectedProcedure = (string)($_GET['procedure'] ?? '');
- $procedure = $procedures[$selectedProcedure] ?? null;
+ $auxById = $auxByCode = [];
+ foreach ($data['aux_information'] ?? [] as $row) {
+     $values = normalizeAuxInformationRow($row['values'] ?? []);
+     $auxById[$row['id']] = $values;
+     if ($values[0] !== '') $auxByCode[normalizedMachineId($values[0])] = $values;
+ }
+ foreach ($procedures as &$item) {
+     $code = (string)($item['code'] ?? '');
+     $aux = $auxById[$item['aux_id'] ?? 0] ?? $auxByCode[normalizedMachineId($code)] ?? [];
+     $item['station'] = $aux[5] ?? '';
+     $item['code'] = $code !== '' ? $code : ($aux[0] ?? '');
+ }
+ unset($item);
+ $procedureFilters = [
+     'station' => ['Station', 'All Stations'],
+     'code' => ['Machine ID', 'All Machine IDs'],
+     'model' => ['Model', 'All Models'],
+ ];
+ $matchingProcedures = $procedures;
+ $filterOptions = $selectedFilters = [];
+ foreach ($procedureFilters as $field => $labels) {
+     $values = array_unique(array_filter(array_column($matchingProcedures, $field), fn($value) => $value !== ''));
+     natcasesort($values);
+     $filterOptions[$field] = $values;
+     $requested = $_GET[$field] ?? '';
+     $selectedFilters[$field] = in_array($requested, $values, true) ? $requested : '';
+     if ($selectedFilters[$field] !== '') {
+         $matchingProcedures = array_filter($matchingProcedures, fn($item) => ($item[$field] ?? '') === $selectedFilters[$field]);
+     }
+ }
+ $procedureFilterQuery = http_build_query(array_filter($selectedFilters, fn($value) => $value !== ''));
+ $procedureFilterSuffix = $procedureFilterQuery !== '' ? '&amp;'.e($procedureFilterQuery) : '';
+ $selectedProcedure = is_string($_GET['procedure'] ?? null) ? $_GET['procedure'] : '';
+ $procedure = $matchingProcedures[$selectedProcedure] ?? null;
  $editing = $canConfigure && $procedure && ($_GET['edit'] ?? '') === '1';
  $draft = $editing ? $procedure : [];
  $equipmentOptions = $canConfigure ? procedureEquipmentOptions($data) : [];
@@ -2967,10 +2998,19 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <?php if (!$procedures): ?><p>No procedures have been enrolled.</p><?php else: ?>
  <form method="get" class="toolbar">
   <input type="hidden" name="view" value="procedure"><input type="hidden" name="year" value="<?=$calendarYear?>">
+  <?php foreach ($procedureFilters as $field => [$label, $allLabel]): ?>
+  <label for="procedureFilter-<?=e($field)?>"><b><?=e($label)?></b></label>
+  <select name="<?=e($field)?>" id="procedureFilter-<?=e($field)?>" onchange="this.form.submit()">
+   <option value=""><?=e($allLabel)?></option>
+   <?php foreach ($filterOptions[$field] as $value): ?>
+   <option value="<?=e($value)?>" <?=$value===$selectedFilters[$field]?'selected':''?>><?=e($value)?></option>
+   <?php endforeach; ?>
+  </select>
+  <?php endforeach; ?>
   <label for="procedureSelect"><b>Select a procedure</b></label>
   <select name="procedure" id="procedureSelect" onchange="this.form.submit()">
    <option value="">Choose a procedure</option>
-   <?php foreach ($procedures as $id => $item): ?>
+   <?php foreach ($matchingProcedures as $id => $item): ?>
    <option value="<?=e((string)$id)?>" <?=$id===$selectedProcedure?'selected':''?>><?=e($item['title'].' · '.$item['model'].' · '.$item['machine'].' · '.$item['category'])?></option>
    <?php endforeach; ?>
   </select>
@@ -2988,7 +3028,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="toolbar">
   <a class="btn" href="?procedure_pdf=<?=e($selectedProcedure)?>" target="_blank" rel="noopener">View Procedure</a>
   <a class="btn secondary" href="?procedure_pdf=<?=e($selectedProcedure)?>&amp;download=1">Download PDF</a>
-  <?php if ($canConfigure): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?>&amp;edit=1#procedureEditor">Edit</a><?php endif; ?>
+  <?php if ($canConfigure): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?><?=$procedureFilterSuffix?>&amp;edit=1#procedureEditor">Edit</a><?php endif; ?>
  </div>
  <?php endif; ?>
  <?php if ($canConfigure): ?>
@@ -3019,7 +3059,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
     <input type="file" name="procedure_pdf" accept=".pdf,application/pdf" <?=$editing ? '' : 'required'?>>
     <small>Maximum 10 MB, subject to the host upload limit.</small>
    </label>
-   <?php if ($editing): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?>">Cancel Edit</a><?php endif; ?>
+   <?php if ($editing): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?><?=$procedureFilterSuffix?>">Cancel Edit</a><?php endif; ?>
    <button><?=$editing ? 'Save Revision' : 'Enroll Procedure'?></button>
   </form>
   <script>
@@ -3063,7 +3103,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  </form>
 </section>
 <?php else:?>
-<section class="panel"><h2>PM Email Notifications</h2><p>Automatic due-list emails are sent to approved employees who have a valid email address and enabled notifications, when PM items are due within 2 days or overdue.</p><div style="display:flex;gap:12px;flex-wrap:wrap"><form method="post"><input type="hidden" name="action" value="send_test_email"><button class="btn secondary">Send Brevo API Test Email to Admin</button></form><form method="post"><input type="hidden" name="action" value="send_due_email"><button>Send Due Email Now</button></form></div><small>SMTP test recipient: <?=e((string)($currentUser['email']??'No Admin email set — update My Profile first'))?>. The SMTP test works even when there are no due PM items.</small></section>
+<section class="panel"><h2>PM Email Notifications</h2><p>Automatic due-list emails are sent to approved employees who have a valid email address and enabled notifications, at 8:00 a.m. India time, 7 days before the due date, 2 days before, and daily from the due date until closure. Each email lists the due date.</p><div style="display:flex;gap:12px;flex-wrap:wrap"><form method="post"><input type="hidden" name="action" value="send_test_email"><button class="btn secondary">Send Brevo API Test Email to Admin</button></form><form method="post"><input type="hidden" name="action" value="send_due_email"><button>Send Due Email Now</button></form></div><small>Brevo test recipient: <?=e((string)($currentUser['email']??'No Admin email set — update My Profile first'))?>. The Brevo test works even when there are no due PM items.</small></section>
 <section class="panel" style="margin-top:16px"><h2>User Enrollment Approval and Accounts</h2><div class="table-wrap" style="max-height:none"><table class="due-table"><thead><tr><th>Photo</th><th>Name</th><th>Employee No.</th><th>Email</th><th>Notify</th><th>Designation</th><th>Requested</th><th>Status</th><th>Approval / Password Reset</th></tr></thead><tbody>
 <?php foreach($data['users'] as $user):if((int)$user['id']===(int)$currentUser['id'])continue;?><tr><td><?php if(!empty($user['photo'])):?><img class="approval-photo" src="<?=e($user['photo'])?>" alt="<?=e($user['name'])?> photo"><?php else:?>No photo<?php endif;?></td><td><?=e($user['name'])?></td><td><?=e($user['employee_no'])?></td><td><?=e((string)($user['email']??''))?></td><td><?=!empty($user['email_notifications'])?'Yes':'No'?></td><td><?=e($user['designation'])?></td><td><?=e(date('d/m/Y H:i',strtotime($user['created_at'])))?></td><td><span class="badge <?=($user['status']==='approved'?'status-done':($user['status']==='pending'?'f-H':'status-due'))?>"><?=e(ucfirst($user['status']))?></span></td><td><?php if($user['status']==='pending'):?><div class="actions"><form method="post"><input type="hidden" name="action" value="approve_user"><input type="hidden" name="user_id" value="<?=$user['id']?>"><button>Approve</button></form><form method="post"><input type="hidden" name="action" value="reject_user"><input type="hidden" name="user_id" value="<?=$user['id']?>"><button class="btn danger">Reject</button></form></div><?php elseif($user['status']==='approved'):?><form method="post" class="actions" onsubmit="return confirm('Reset this user password?')"><input type="hidden" name="action" value="reset_user_password"><input type="hidden" name="user_id" value="<?=$user['id']?>"><input type="password" name="new_password" minlength="8" placeholder="New password" required><button>Reset Password</button></form><?php else:?>—<?php endif;?></td></tr><?php endforeach;?>
 </tbody></table></div></section>

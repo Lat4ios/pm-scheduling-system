@@ -51,15 +51,20 @@ cat > /usr/local/bin/run-pm-reminders <<'RUNNER'
 #!/bin/bash
 set -euo pipefail
 source /usr/local/bin/pm-cron-env.sh
+export TZ="${PM_TIMEZONE:-Asia/Kolkata}"
+hour=$(date +%H)
+if (( 10#$hour < 8 )); then exit 0; fi
+
+exec 9>/run/pm-reminders.lock
+flock -n 9 || exit 0
 export PM_RUN_REMINDERS=1
-exec php /var/www/html/index.php
+exec /usr/sbin/runuser -u www-data -- /usr/local/bin/php /var/www/html/index.php >> "${PM_DATA_DIR:-/var/data}/pm-reminders.log" 2>&1
 RUNNER
 chmod 700 /usr/local/bin/run-pm-reminders
 
-# Run every day at 08:00 Ahmedabad time. The container timezone is set above.
-printf '%s\n' '0 8 * * * root /usr/local/bin/run-pm-reminders >> /var/data/pm-reminders.log 2>&1' > /etc/cron.d/pm-reminders
+# Check every 15 minutes so a restart or failed send can recover after 08:00.
+printf '%s\n' '*/15 * * * * root /usr/local/bin/run-pm-reminders' > /etc/cron.d/pm-reminders
 chmod 644 /etc/cron.d/pm-reminders
-cron
-
 chown -R www-data:www-data "$DATA_DIR"
+cron
 exec "$@"
