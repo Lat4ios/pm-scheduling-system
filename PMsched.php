@@ -2962,12 +2962,11 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  foreach ($procedures as &$item) {
      $code = (string)($item['code'] ?? '');
      $aux = $auxById[$item['aux_id'] ?? 0] ?? $auxByCode[normalizedMachineId($code)] ?? [];
-     $item['station'] = $aux[5] ?? '';
      $item['code'] = $code !== '' ? $code : ($aux[0] ?? '');
  }
  unset($item);
  $procedureFilters = [
-     'station' => ['Station', 'All Stations'],
+     'category' => ['Category', 'All Categories'],
      'code' => ['Machine ID', 'All Machine IDs'],
      'model' => ['Model', 'All Models'],
  ];
