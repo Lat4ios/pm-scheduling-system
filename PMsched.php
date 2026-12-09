@@ -978,6 +978,152 @@ function importPmCalendar(array &$data): void {
     saveData($data);
 }
 
+function besiChecklistItems(): array {
+    // DB2100_HSI_PM_Checklist_All_Frequencies.xlsx, Rev. 0.
+    return [
+        ['General - Safety covers and warning decals (Ref. 1.2.1) — Condition: Covers securely fastened; decals present and undamaged', 'S'],
+        ['Substrate Handler - Strip handler process support (Ref. 1.3.1) — Condition: Clean; no residue; do not touch die sensor with ethanol', 'S'],
+        ['Substrate Handler - Strip handler clamps (Ref. 1.3.1) — Condition: Clean and free of epoxy/residue', 'S'],
+        ['Substrate Handler - Down-holder rails (Ref. 1.3.1) — Condition: Lower surfaces clean; rails correctly reinstalled', 'S'],
+        ['Substrate Handler - Roll-out upper and lower rollers (Ref. 1.3.1) — Condition: Clean and freely rotating', 'S'],
+        ['Substrate Handler - Strip Marking Unit stamps (Ref. 1.3.1) — Condition: Stamps clean; holder and pneumatic hoses correctly reinstalled', 'S'],
+        ['Dispenser - Epoxy dispenser nozzle/capillary (Ref. 1.4.1) — Condition: Flushed and clean; capillary correctly reinstalled', 'S'],
+        ['Dispenser - Epoxy dispenser rocker and holder (Ref. 1.4.1) — Condition: Clean and correctly reinstalled', 'S'],
+        ['Dual Dispenser - Dual dispenser nozzles/capillaries (Ref. 1.5.1) — Condition: Flushed and clean; capillaries correctly reinstalled', 'S'],
+        ['Dual Dispenser - Dual dispenser rocker (Ref. 1.5.1) — Condition: Clean and correctly reinstalled', 'S'],
+        ['Finalization - Initialize machine after maintenance (Ref. 1.6) — Condition: Emergency stop released; machine initialized without error', 'S'],
+        ['Substrate Handler - Magazine Handler X rod push-in cleaning and lubrication (Ref. 2.2.1) — Condition: Rod clean; correct lubricant applied; smooth movement', 'H'],
+        ['Pick & Place - Z axis cleaning and lubrication (Ref. 2.3.1) — Condition: Axis clean; correct lubricant applied; smooth movement', 'H'],
+        ['Pick & Place - Bond head cleaning and check - HFBH 3.2 (Ref. 2.3.2) — Condition: Bond head clean; checks completed; no damage or abnormality', 'H'],
+        ['Pick & Place - Bond head cleaning and check - HPBH 2.0 (Ref. 2.3.3) — Condition: Bond head clean; checks completed; no damage or abnormality', 'H'],
+        ['Pick & Place - Die sensor cleaning (Ref. 2.3.4) — Condition: Sensor clean and undamaged; sensing function normal', 'H'],
+        ['Pick & Place - Liquid Cooling System coolant level (Ref. 2.3.5) — Condition: Coolant level within specified range; no leakage', 'H'],
+        ['Die Carrier - Die ejector needle actuator lubrication (Ref. 2.4.1) — Condition: Correct lubricant applied; actuator moves smoothly', 'H'],
+        ['Base - Ionizer check (Ref. 2.7.1) — Condition: Ionizer clean and operating normally', 'H'],
+        ['Vision - DVI vision camera lens (Ref. 2.8.1) — Condition: Lens clean; image clear', 'H'],
+        ['Vision - PVI vision camera lens (Ref. 2.8.1) — Condition: Lens clean; image clear', 'H'],
+        ['Vision - BVI vision camera lens (Ref. 2.8.1) — Condition: Lens clean; image clear', 'H'],
+        ['Vision - UVI vision camera lens (Ref. 2.8.1) — Condition: Lens clean; image clear', 'H'],
+        ['Substrate Handler - Top Stack Loader cleaning and lubrication (Ref. 3.2.1) — Condition: Clean; correct lubrication; smooth movement', 'A'],
+        ['Substrate Handler - Magazine Handler cleaning and lubrication (Ref. 3.2.2) — Condition: Clean; correct lubrication; smooth movement', 'A'],
+        ['Substrate Handler - Strip Handler X guide rail cleaning and lubrication (Ref. 3.2.3) — Condition: Guide rail clean and lubricated; smooth movement', 'A'],
+        ['Substrate Handler - Strip Handler roll-out cleaning and lubrication (Ref. 3.2.4) — Condition: Roll-out clean and lubricated; smooth movement', 'A'],
+        ['Pick & Place - XMM cleaning and lubrication (Ref. 3.3.1) — Condition: Lead screw/guide surfaces clean and lubricated', 'A'],
+        ['Pick & Place - Y axis linear guide lubrication (Ref. 3.3.2) — Condition: Correct lubricant applied; smooth movement', 'A'],
+        ['Pick & Place - Phi axis drive belt check and adjustment (Ref. 3.3.3) — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Pick & Place - Bond Vision shuttle cleaning (Ref. 3.3.4) — Condition: Shuttle clean; smooth travel', 'A'],
+        ['Pick & Place - Bond Vision shuttle belt tension adjustment (Ref. 3.3.5) — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Pick & Place - Bond head removal (Ref. 3.3.6) — Condition: Bond head safely removed per procedure; connectors/components protected', 'A'],
+        ['Pick & Place - HFBH 3.2 bond head cleaning (Ref. 3.3.7) — Condition: Bond head components clean and undamaged', 'A'],
+        ['Pick & Place - HFBH 3.2 bond head sealing replacement (Ref. 3.3.8) — Condition: New pneumatic sealing installed; no leakage', 'A'],
+        ['Pick & Place - HPBH 2.0 bond head ESD brush check (Ref. 3.3.9) — Condition: Brush condition acceptable; replace if worn/damaged', 'A'],
+        ['Pick & Place - HPBH 2.0 bond head lubrication (Ref. 3.3.10) — Condition: Correct lubricant applied to specified points', 'A'],
+        ['Pick & Place - HPBH 2.0 bond head cleaning (Ref. 3.3.11) — Condition: Bond head components clean and undamaged', 'A'],
+        ['Pick & Place - Bond head installation (Ref. 3.3.12) — Condition: Bond head correctly installed and secured', 'A'],
+        ['Pick & Place - Bond head vacuum valve replacement (Ref. 3.3.13) — Condition: New valve installed; vacuum function normal', 'A'],
+        ['Pick & Place - Bond head vacuum filter check (Ref. 3.3.14) — Condition: Filter clean/serviceable; replace if required', 'A'],
+        ['Pick & Place - Liquid Cooling System insulation check (Ref. 3.3.15) — Condition: Insulation intact; no condensation or leakage', 'A'],
+        ['Pick & Place - BHMS cleaning and lubrication (Ref. 3.3.16) — Condition: BHMS clean and lubricated; movement/measurement normal', 'A'],
+        ['Die Carrier - Die ejector cleaning and lubrication (Ref. 3.4.1) — Condition: Assembly clean and lubricated; smooth movement', 'A'],
+        ['Die Carrier - Wafer table drive belt check and adjustment (Ref. 3.4.2) — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Die Carrier - Wafer table cleaning and lubrication (Ref. 3.4.3) — Condition: Table/guide clean and lubricated; smooth movement', 'A'],
+        ['Die Carrier - Expansion Unit cleaning and lubrication (Ref. 3.4.4) — Condition: Unit clean and lubricated; smooth movement', 'A'],
+        ['Die Carrier - Expansion Unit check and adjustment (Ref. 3.4.5) — Condition: Operation and adjustment within specification', 'A'],
+        ['Die Carrier - Wafer gripper cleaning and lubrication (Ref. 3.4.6) — Condition: Gripper clean and lubricated; movement normal', 'A'],
+        ['Die Carrier - Wafer gripper drive belt check and adjustment (Ref. 3.4.7) — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Die Carrier - Cassette lift drive belt check and adjustment (Ref. 3.4.8) — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Die Carrier - Cassette lift Z axis cleaning and lubrication (Ref. 3.4.9) — Condition: Axis clean and lubricated; smooth movement', 'A'],
+        ['Die Carrier - Cassette lift shock absorber check (Ref. 3.4.10) — Condition: Shock absorber functional; replace if defective', 'A'],
+        ['Dispenser - Dispenser cleaning and lubrication (Ref. 3.5.1) — Condition: Dispenser clean and lubricated; motion normal', 'A'],
+        ['Dispenser - Z axis drive belt check and adjustment (Ref. 3.5.2) — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Dual Dispenser - Preparation for yearly maintenance (Ref. 3.6.1) — Condition: Dual dispenser safely prepared per procedure', 'A'],
+        ['Dual Dispenser - Dual dispenser cleaning and lubrication (Ref. 3.6.2) — Condition: Assembly clean and lubricated; motion normal', 'A'],
+        ['Dual Dispenser - Dual dispenser drive belts cleaning and check (Ref. 3.6.3) — Condition: Belts clean, undamaged and correctly tensioned', 'A'],
+        ['Base - Base overall cleaning (Ref. 3.7.1) — Condition: Machine base and internal areas clean', 'A'],
+        ['Base - Filter pad cleaning (Ref. 3.7.2) — Condition: Filter pad clean and correctly reinstalled', 'A'],
+        ['Base - Air Maintenance Unit filter replacement (Ref. 3.7.3) — Condition: New air and sub-micro filters installed; no leakage', 'A'],
+        ['Base - Clean Kit filter replacement (Ref. 3.7.4) — Condition: New filter installed correctly', 'A'],
+        ['Finalization - Mount covers (Ref. 3.8.1) — Condition: All covers installed and securely fastened', 'A'],
+        ['Finalization - Initialize and run in axes (Ref. 3.8.2) — Condition: All axes initialized/run-in without error', 'A'],
+        ['Finalization - Calibration (Ref. 3.8.3) — Condition: Required calibrations completed and results within specification', 'A'],
+        ['Dual Dispenser - Finalize yearly maintenance (Ref. 3.6.4) — Condition: Dual dispenser reassembled and operational', 'A'],
+    ];
+}
+
+function importBesiPm2027(array &$data): void {
+    if (!empty($data['besi_pm_2027_imported'])) return;
+
+    $model = 'ESEC2100hsi';
+    if (!findChecklistTemplateByModel($data, $model)) {
+        $items = [];
+        foreach (besiChecklistItems() as [$item, $level]) {
+            $items[] = ['id'=>$data['next_checklist_item_id']++, 'check_item'=>$item, 'frequencies'=>[$level]];
+        }
+        $data['checklist_templates'][] = [
+            'id'=>$data['next_checklist_template_id']++, 'model_number'=>$model, 'items'=>$items,
+        ];
+    }
+
+    $year = 2027;
+    $weeks = calendarWeekCount($year);
+    $machineIndexes = [];
+    $dailyLoad = [];
+    foreach ($data['equipment'] as $index => $machine) {
+        $code = normalizedMachineId($machine['code']);
+        $machineIndexes[$code] = $index;
+        foreach ([APP_YEAR, $year] as $calendarYear) {
+            $plan = calendarEquipment($machine, $calendarYear);
+            for ($week = 1; $week <= calendarWeekCount($calendarYear); $week++) {
+                [$frequency, $date] = pmScheduleOccurrence($plan, $calendarYear, $week);
+                if ($frequency === '' || !str_starts_with($date, '2027-')) continue;
+                $date = advanceToPreviousScheduleDay(new DateTimeImmutable($date))->format('Y-m-d');
+                $dailyLoad[$date] = ($dailyLoad[$date] ?? 0) + 1;
+            }
+        }
+    }
+
+    foreach (['DBB-001'=>3, 'DBB-002'=>4] as $code => $preferredDay) {
+        $index = $machineIndexes[$code] ?? null;
+        $machine = $index === null ? [] : $data['equipment'][$index];
+        $plan = $machine['calendar_by_year'][$year] ?? [];
+        if (array_filter($plan['schedule'] ?? []) || array_filter($plan['due_dates'] ?? [])) continue;
+        $plan['schedule'] = $plan['due_dates'] = array_fill(0, $weeks, '');
+        foreach ([26=>'H', 52=>'A'] as $targetWeek => $frequency) {
+            $scheduled = false;
+            foreach ([$targetWeek, $targetWeek - 1, $targetWeek - 2] as $week) {
+                $weekStart = (new DateTimeImmutable())->setISODate($year, $week);
+                foreach (array_unique([$preferredDay, 3, 4, 5, 6, 1, 2]) as $day) {
+                    $date = $weekStart->modify('+'.($day - 1).' days')->format('Y-m-d');
+                    if (($dailyLoad[$date] ?? 0) >= 3) continue;
+                    $dailyLoad[$date] = ($dailyLoad[$date] ?? 0) + 1;
+                    $plan['schedule'][$week-1] = $frequency;
+                    $plan['due_dates'][$week-1] = $date;
+                    $scheduled = true;
+                    break 2;
+                }
+            }
+            if (!$scheduled) {
+                // Keep existing PM dates intact if the live calendar has no room.
+                error_log('BESI 2027 PM import: no available '.$frequency.' slot for '.$code);
+                saveData($data);
+                return;
+            }
+        }
+        $plan['planned_frequencies'] = ['H','A'];
+        $plan['planned_frequency'] = 'H';
+        $plan['planned_due_date'] = current(array_filter($plan['due_dates']));
+        $plan['enrolled_on'] = $plan['planned_due_date'];
+        $plan['start_week'] = array_key_first(array_filter($plan['schedule'])) + 1;
+        if ($index === null) {
+            $data['equipment'][] = ['id'=>$data['next_id']++, 'name'=>'BESI ESEC 2100 HSI Die Bonder', 'code'=>$code, 'schedule'=>[], 'due_dates'=>[]];
+            $index = array_key_last($data['equipment']);
+        }
+        $data['equipment'][$index]['calendar_by_year'][$year] = $plan;
+    }
+    $data['besi_pm_2027_imported'] = true;
+    saveData($data);
+}
+
 function pmApiMachinePayload(array $data, int $year, string $today): array {
     $machines = [];
     $auxByMachineId = [];
@@ -1746,6 +1892,7 @@ $currentUser=isset($_SESSION['user_id']) ? findUser($data,(int)$_SESSION['user_i
 if ($currentUser && ($currentUser['status']??'')!=='approved') { unset($_SESSION['user_id']); $currentUser=null; }
 
 importPmCalendar($data);
+importBesiPm2027($data);
 
 // Scheduled and manual reminders use the same loaded calendar and completion records.
 if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
@@ -1831,20 +1978,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $submittedToken = (string)($_POST['_csrf'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-    if ($submittedToken === '' || !hash_equals((string)$_SESSION['csrf_token'], $submittedToken)) {
+    $action = $_POST['action'] ?? '';
+    $submittedToken = $_POST['_csrf'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
+    if (!is_string($submittedToken) || $submittedToken === '' || !hash_equals((string)$_SESSION['csrf_token'], $submittedToken)) {
+        if ($action === 'login') {
+            setFlash('Your sign-in form expired. Please enter your Employee No. and password again.');
+            header('Location: '.$_SERVER['PHP_SELF'], true, 303);
+            exit;
+        }
         http_response_code(403);
         exit('Request rejected: invalid security token. Refresh the page and try again.');
     }
-    $action = $_POST['action'] ?? '';
     if ($action === 'login') {
         $employeeNo=strtoupper(trim((string)($_POST['employee_no']??''))); $password=(string)($_POST['password']??''); $matched=null;
         foreach ($data['users'] as $user) if (strtoupper((string)$user['employee_no'])===$employeeNo) { $matched=$user; break; }
-        if (!$matched || !password_verify($password,(string)$matched['password_hash'])) setFlash('Invalid Employee No. or password.');
+        if (!$matched || !password_verify($password,(string)$matched['password_hash'])) setFlash('Incorrect Employee No. or password.');
         elseif (($matched['status']??'')==='pending') setFlash('Your account is still waiting for Administrator approval.');
         elseif (($matched['status']??'')!=='approved') setFlash('This account is not authorized to log in.');
         else { session_regenerate_id(true); $_SESSION['user_id']=$matched['id']; auditAction($data,$matched,'LOGIN','User logged in.'); saveData($data); setFlash('Welcome, '.$matched['name'].'.'); }
-        header('Location: '.$_SERVER['PHP_SELF']); exit;
+        header('Location: '.$_SERVER['PHP_SELF'], true, 303); exit;
     }
     if ($action === 'signup') {
         $stations = submittedUserStations();
@@ -2207,7 +2359,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $templateId=(int)($_POST['template_id']??0); $data['checklist_templates']=array_values(array_filter($data['checklist_templates'],fn($template)=>(int)$template['id']!==$templateId)); auditAction($data,$currentUser,'DELETE_CHECKLIST_TEMPLATE','Checklist template '.$templateId.' deleted.'); saveData($data); setFlash('Checklist template deleted.'); header('Location: '.$_SERVER['PHP_SELF'].'?view=checklists'); exit;
     }
     if ($action === 'save_checklist_item') {
-        $templateId=(int)($_POST['template_id']??0); $itemId=(int)($_POST['item_id']??0); $checkItem=trim((string)($_POST['check_item']??'')); $posted=is_array($_POST['frequencies']??null)?array_map('strval',$_POST['frequencies']):[]; $frequencies=array_values(array_intersect(['W','M','Q','H','A'],$posted)); $modelNumber='';
+        $templateId=(int)($_POST['template_id']??0); $itemId=(int)($_POST['item_id']??0); $checkItem=trim((string)($_POST['check_item']??'')); $posted=is_array($_POST['frequencies']??null)?array_map('strval',$_POST['frequencies']):[]; $frequencies=array_values(array_intersect(['S','W','M','Q','H','A'],$posted)); $modelNumber='';
         if ($checkItem==='' || !$frequencies) setFlash('Check Item and at least one frequency are required.');
         else foreach ($data['checklist_templates'] as &$template) if ((int)$template['id']===$templateId) { $modelNumber=$template['model_number']; if ($itemId===0) $template['items'][]=['id'=>$data['next_checklist_item_id']++,'check_item'=>$checkItem,'frequencies'=>$frequencies]; else foreach ($template['items'] as &$item) if ((int)$item['id']===$itemId) { $item=['id'=>$itemId,'check_item'=>$checkItem,'frequencies'=>$frequencies]; break; } unset($item); auditAction($data,$currentUser,$itemId===0?'ADD_CHECKLIST_ITEM':'EDIT_CHECKLIST_ITEM',$modelNumber.' - '.$checkItem); saveData($data); setFlash('Checklist item saved.'); break; } unset($template);
         header('Location: '.$_SERVER['PHP_SELF'].'?view=checklists&model_number='.urlencode($modelNumber)); exit;
@@ -3119,7 +3271,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   })();
  </script>
  <?php $templatesToShow=$selectedChecklistTemplate?[$selectedChecklistTemplate]:[]; if($checklistModelNumber==='' ):?><div class="flash">Select a Model Number to display its PM checklist.</div><?php elseif(!$templatesToShow):?><div class="flash">No checklist has been created for model <?=e($checklistModelNumber)?>.</div><?php endif;?>
- <?php foreach($templatesToShow as $template): $canEditTemplate = !$isEngineer || !isset($engineerScope['sharedModels'][strtolower(trim($template['model_number']))]); ?><article class="record-sheet checklist-template" id="template<?=(int)$template['id']?>" style="border:1px solid #dfd2d3;border-radius:9px;padding:16px;margin:14px 0"><div class="toolbar"><div><h3 style="margin:0">Model: <?=e($template['model_number'])?></h3><small>Shared Blank PM Checklist · <?=count($template['items']??[])?> item(s)</small></div><?php if($canEditTemplate):?><button type="button" style="margin-left:auto" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>+ Add Check Item</button><?php endif;?><button type="button" class="btn secondary" onclick="printBlankChecklist('template<?=(int)$template['id']?>')">Export Blank PDF</button><?php if($isAdministrator):?><form method="post" onsubmit="return confirm('Delete this entire checklist template?')"><input type="hidden" name="action" value="delete_checklist_template"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><button class="btn danger">Delete Checklist</button></form><?php endif;?></div><div class="table-wrap" style="max-height:none"><table class="due-table blank-checklist-table"><colgroup><col style="width:5%"><col style="width:67%"><col style="width:13%"><col style="width:15%"></colgroup><thead><tr><th>No.</th><th>Check Item</th><th>Applicable Frequencies</th><th>Action</th></tr></thead><tbody><?php foreach(($template['items']??[]) as $itemNo=>$item):?><tr><td><?=$itemNo+1?></td><td><b><?=e($item['check_item'])?></b></td><td><?=e(implode(', ',$item['frequencies']??[]))?></td><td><?php if($canEditTemplate):?><div class="actions"><button type="button" class="small" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this checklist item?')"><input type="hidden" name="action" value="delete_checklist_item"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><input type="hidden" name="item_id" value="<?=(int)$item['id']?>"><button class="small btn danger">Delete</button></form></div><?php else:?>Shared model<?php endif;?></td></tr><?php endforeach;?><?php if(empty($template['items'])):?><tr><td colspan="4">Blank checklist — add the first check item.</td></tr><?php endif;?></tbody></table></div></article><?php endforeach;?>
+ <?php foreach($templatesToShow as $template): $canEditTemplate = !$isEngineer || !isset($engineerScope['sharedModels'][strtolower(trim($template['model_number']))]); ?><article class="record-sheet checklist-template" id="template<?=(int)$template['id']?>" style="border:1px solid #dfd2d3;border-radius:9px;padding:16px;margin:14px 0"><div class="toolbar"><div><h3 style="margin:0">Model: <?=e($template['model_number'])?></h3><small>Shared Blank PM Checklist · <?=count($template['items']??[])?> item(s)</small></div><?php if($canEditTemplate):?><button type="button" style="margin-left:auto" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>+ Add Check Item</button><?php endif;?><button type="button" class="btn secondary" onclick="printBlankChecklist('template<?=(int)$template['id']?>')">Export Blank PDF</button><?php if($isAdministrator):?><form method="post" onsubmit="return confirm('Delete this entire checklist template?')"><input type="hidden" name="action" value="delete_checklist_template"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><button class="btn danger">Delete Checklist</button></form><?php endif;?></div><div class="table-wrap" style="max-height:none"><table class="due-table blank-checklist-table"><colgroup><col style="width:5%"><col style="width:67%"><col style="width:13%"><col style="width:15%"></colgroup><thead><tr><th>No.</th><th>Check Item</th><th>Applicable Frequencies</th><th>Action</th></tr></thead><tbody><?php foreach(($template['items']??[]) as $itemNo=>$item):?><tr><td><?=$itemNo+1?></td><td><b><?=e($item['check_item'])?></b></td><td><?=e(implode(', ',array_map(fn($level) => $level === 'S' ? 'Per shift' : $level, $item['frequencies']??[])))?></td><td><?php if($canEditTemplate):?><div class="actions"><button type="button" class="small" onclick='openChecklistItem(<?=(int)$template['id']?>,<?=json_encode($template['model_number'],JSON_HEX_APOS|JSON_HEX_QUOT)?>,<?=json_encode($item,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><form method="post" onsubmit="return confirm('Delete this checklist item?')"><input type="hidden" name="action" value="delete_checklist_item"><input type="hidden" name="template_id" value="<?=(int)$template['id']?>"><input type="hidden" name="item_id" value="<?=(int)$item['id']?>"><button class="small btn danger">Delete</button></form></div><?php else:?>Shared model<?php endif;?></td></tr><?php endforeach;?><?php if(empty($template['items'])):?><tr><td colspan="4">Blank checklist — add the first check item.</td></tr><?php endif;?></tbody></table></div></article><?php endforeach;?>
 </section>
 <?php elseif($view==='kpi'):?>
 <section class="panel">
@@ -3327,7 +3479,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <?php foreach ($engineerStations as $station): ?><option value="<?=e($station)?>"><?=e($station)?></option><?php endforeach; ?>
 </select>
 <?php endif; ?></label><?php endforeach;?><button type="button" class="btn secondary" onclick="closeModal('auxModal')">Cancel</button><button>Save Information</button></form></div></div><?php endif;?>
-<?php if($canManageMachines):?><div class="modal" id="checklistItemModal"><div class="modal-box" style="width:min(760px,96vw)"><h2 id="checklistItemTitle">Add Checklist Item</h2><p id="checklistModelLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="save_checklist_item"><input type="hidden" name="template_id" id="checklistTemplateId"><input type="hidden" name="item_id" id="checklistItemId" value="0"><label class="field full">Check Item<input name="check_item" id="checklistItemName" required></label><fieldset class="field full"><legend><b>Applicable Frequencies</b></legend><div class="frequency-choices"><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $frequency=>$label):?><label><input class="checklist-frequency" type="checkbox" name="frequencies[]" value="<?=$frequency?>"> <?=frequencyCode($frequency)?> – <?=$label?></label><?php endforeach;?></div></fieldset><button type="button" class="btn secondary" onclick="closeModal('checklistItemModal')">Cancel</button><button>Save Checklist Item</button></form></div></div><?php endif;?>
+<?php if($canManageMachines):?><div class="modal" id="checklistItemModal"><div class="modal-box" style="width:min(760px,96vw)"><h2 id="checklistItemTitle">Add Checklist Item</h2><p id="checklistModelLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="save_checklist_item"><input type="hidden" name="template_id" id="checklistTemplateId"><input type="hidden" name="item_id" id="checklistItemId" value="0"><label class="field full">Check Item<input name="check_item" id="checklistItemName" required></label><fieldset class="field full"><legend><b>Applicable Frequencies</b></legend><div class="frequency-choices"><?php foreach(['S'=>'Per shift','W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $frequency=>$label):?><label><input class="checklist-frequency" type="checkbox" name="frequencies[]" value="<?=$frequency?>"> <?=frequencyCode($frequency)?> – <?=$label?></label><?php endforeach;?></div></fieldset><button type="button" class="btn secondary" onclick="closeModal('checklistItemModal')">Cancel</button><button>Save Checklist Item</button></form></div></div><?php endif;?>
 <div class="modal" id="equipmentModal"><div class="modal-box"><h2 id="eqTitle">Add Equipment</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_equipment"><input type="hidden" name="id" id="eqId" value="0"><label class="field full">Equipment Name<input name="name" id="eqName" required></label><label class="field full">Equipment ID<input name="code" id="eqCode" required <?=$isEngineer ? 'readonly' : ''?>></label><fieldset class="field full"><legend><b>Applicable PM Frequencies</b></legend><div class="frequency-choices"><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="W"> W – Weekly</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="M"> M – Monthly (every 4 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="Q"> Q – Quarterly (every 12 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="H"> H – Semi-annual (every 26 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="A"> A – Annual (52-week slot)</label></div><small>Frequency codes follow the revised Excel calendar: W, M, Q, H and A. At overlaps, Annual takes priority over Semi-annual, Quarterly, Monthly and Weekly.</small></fieldset><label class="field">Enrollment / First Weekly PM Date<input type="date" name="enrollment_date" id="eqEnrollmentDate" value="<?=($calendarYear===$currentIsoYear?date('Y-m-d'):(new DateTimeImmutable())->setISODate($calendarYear,1)->format('Y-m-d'))?>" required></label><label class="field">Starting Work Week<select name="start_week" id="eqStartWeek" required><?php for($ww=1;$ww<=$weekCount;$ww++):?><option value="<?=$ww?>" <?=$ww===(int)date('W')?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?></option><?php endfor;?></select></label><div class="field full"><small>The date and work week stay aligned. W=1 week, M=4 weeks, Q=12 weeks, H=26 weeks, and A=52 weeks. Saturday is allowed; a Sunday due date advances to Saturday.</small></div><button type="button" class="btn secondary" onclick="closeModal('equipmentModal')">Cancel</button><button>Save and Generate Schedule</button></form></div></div>
 <div class="modal" id="loginModal"><div class="modal-box"><h2>User Login</h2><form method="post" class="grid"><input type="hidden" name="action" value="login"><label class="field full">Employee No.<input name="employee_no" autocomplete="username" required></label><label class="field full">Password<input type="password" name="password" autocomplete="current-password" required></label><button type="button" class="btn secondary" onclick="closeModal('loginModal')">Cancel</button><button>Log In</button></form></div></div>
 <div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request must be approved by the Administrator before login.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="QA">QA</option><option value="Administrator">Administrator</option></select></label><?php renderUserStationChoices(); ?><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
