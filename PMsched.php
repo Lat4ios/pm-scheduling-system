@@ -43,13 +43,6 @@ const USER_STATIONS = ['FOL', 'EOL', 'CDP', 'PLATING', 'TEST'];
 const PROCEDURE_MAX_BYTES = 10 * 1024 * 1024;
 const PM_CALENDAR_YEARS = [2026, 2027];
 const IMPORTED_CALENDAR_REVISION = 'dec-2026-and-2027-workbook-v1';
-const DEFAULT_QA_RULES = ['upcoming'=>false, 'due_today'=>true, 'overdue'=>true, 'callback'=>false];
-const QA_RULE_LABELS = [
-    'upcoming'=>'Upcoming PM (not yet due)',
-    'due_today'=>'PM due today',
-    'overdue'=>'Overdue PM',
-    'callback'=>'PM callback',
-];
 const SOURCE_REVISION = '2026-09-02-with-due-dates';
 const SCHEDULE_REFERENCE_REVISION = '2026-10-21-excel-revision-2-full-frequency';
 const RCD_FREQUENCY_REVISION = '2026-10-22-qh-only';
@@ -1314,12 +1307,6 @@ function pmScheduleOccurrence(array $eq, int $year, int $week): array {
     return [$frequency, $dueDate];
 }
 
-function qaRequiredForDueDate(array $rules, string $dueDate, string $today): bool {
-    if ($dueDate < $today) return $rules['overdue'];
-    if ($dueDate === $today) return $rules['due_today'];
-    return $rules['upcoming'];
-}
-
 function callbackReviewKey(array $log): string {
     return 'callback-'.hash('sha256', serialize([
         $log['year'] ?? null, $log['equipment_id'], $log['week'],
@@ -1921,7 +1908,6 @@ $weekCount = calendarWeekCount($calendarYear);
 $scheduleMonth = filter_var($_GET['month'] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1,'max_range'=>12]]) ?: 0;
 $manageScheduleUrl = '?view=manage&year='.$calendarYear.($scheduleMonth ? '&month='.$scheduleMonth : '');
 
-$qaRules = array_replace(DEFAULT_QA_RULES, $data['qa_rules'] ?? []);
 $isQa = ($currentUser['role'] ?? '') === 'qa';
 $isAdministrator = $currentUser !== null && isApprovedAdministrator($currentUser);
 $isEngineer = $currentUser !== null && isStationEngineer($currentUser);
@@ -2022,8 +2008,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['save_procedure','save_qa_rules','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
-    $adminActions=['save_procedure','save_qa_rules','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email','send_test_email'];
+    $loginActions=['save_procedure','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
+    $adminActions=['save_procedure','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email','send_test_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
         setFlash('Please log in with an approved account to perform this transaction.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
@@ -2367,21 +2353,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'delete_checklist_item') {
         $templateId=(int)($_POST['template_id']??0); $itemId=(int)($_POST['item_id']??0); $modelNumber=''; foreach ($data['checklist_templates'] as &$template) if ((int)$template['id']===$templateId) { $modelNumber=$template['model_number']; $template['items']=array_values(array_filter($template['items']??[],fn($item)=>(int)$item['id']!==$itemId)); break; } unset($template); auditAction($data,$currentUser,'DELETE_CHECKLIST_ITEM',$modelNumber.' checklist item '.$itemId.' deleted.'); saveData($data); setFlash('Checklist item deleted.'); header('Location: '.$_SERVER['PHP_SELF'].'?view=checklists&model_number='.urlencode($modelNumber)); exit;
     }
-    if (in_array($action, ['save_qa_rules', 'complete_pm', 'complete_callback', 'review_pm', 'callback_pm'], true)
+    if (in_array($action, ['complete_pm', 'complete_callback', 'review_pm', 'callback_pm'], true)
         && (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token']))) {
         http_response_code(403);
         exit('The PM form has expired. Reload the page and try again.');
-    }
-    if ($action === 'save_qa_rules') {
-        foreach (DEFAULT_QA_RULES as $rule => $default) {
-            $qaRules[$rule] = ($_POST['qa_rules'][$rule] ?? null) === '1';
-        }
-        $data['qa_rules'] = $qaRules;
-        $enabledRules = array_intersect_key(QA_RULE_LABELS, array_filter($qaRules));
-        auditAction($data, $currentUser, 'SAVE_QA_RULES', $enabledRules ? 'QA required for '.implode(', ', $enabledRules).'.' : 'All QA rules disabled.');
-        saveData($data);
-        setFlash('QA approval settings saved.');
-        header('Location: '.$_SERVER['PHP_SELF'].'?view=configuration'); exit;
     }
     if ($action === 'complete_callback') {
         // Backward-compatible POST handling for older pages. New dashboard actions
@@ -2537,7 +2512,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 unset($data['qa_reviews'][$callbackKey]['review']);
                 auditAction($data, $currentUser, 'RESUBMIT_RETURNED_PM', $reference.' correction completion log sheet submitted for QA re-approval.');
                 setFlash('Correction completion log sheet submitted. Pending QA re-approval.');
-            } elseif ($review || qaRequiredForDueDate($qaRules, $dueDate, date('Y-m-d'))) {
+            } elseif ($review || $dueDate < date('Y-m-d')) {
                 $data['qa_reviews'][$key] = [
                     'submission_id' => bin2hex(random_bytes(16)),
                     'status' => 'pending',
@@ -2590,27 +2565,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'created_at'=>date('c'),
             ];
             $reference = $submission['equipment_code'].', '.$submission['year'].' WW'.$recordWeek;
-            if ($review || $qaRules['callback']) {
-                $data['qa_reviews'][$key] = [
-                    'type'=>'callback',
-                    'submission_id'=>bin2hex(random_bytes(16)),
-                    // A callback is work to be corrected by maintenance first.
-                    // After Mark Complete it transitions to pending QA approval.
-                    'status'=>'returned',
-                    'log'=>$submission,
-                ];
-                auditAction($data, $currentUser, 'SUBMIT_CALLBACK_FOR_MAINTENANCE', $reference.' callback assigned for maintenance completion.');
-                setFlash('Callback assigned for maintenance. It is now available in Priority Callback Tasks.');
-            } else {
-                $callbackNumber = applyCallback($data['logs'][$recordIndex], $submission);
-                auditAction($data, $currentUser, 'PM_CALLBACK', $reference.', callback '.$callbackNumber.': '.$callbackAction);
-                setFlash('PM callback updated successfully. The original completion and callback history were retained.');
-            }
+            $data['qa_reviews'][$key] = [
+                'type'=>'callback',
+                'submission_id'=>bin2hex(random_bytes(16)),
+                // A callback is work to be corrected by maintenance first.
+                // After Mark Complete it transitions to pending QA approval.
+                'status'=>'returned',
+                'log'=>$submission,
+            ];
+            auditAction($data, $currentUser, 'SUBMIT_CALLBACK_FOR_MAINTENANCE', $reference.' callback assigned for maintenance completion.');
+            setFlash('Callback assigned for maintenance. It is now available in Priority Callback Tasks.');
             saveData($data);
         }
         header('Location: '.$_SERVER['PHP_SELF'].'?view=records&equipment_id='.$equipmentId.'&record_ww='.$recordWeek.'&year='.$calendarYear); exit;
     }
-    if ($action === 'reset_data') { $users=$data['users']; $nextUserId=$data['next_user_id']; $auditLogs=$data['audit_logs']; $procedures=$data['procedures']??[]; $data=initialData(); $data['procedures']=$procedures; $data['qa_rules']=$qaRules; $data['users']=$users; $data['next_user_id']=$nextUserId; $data['audit_logs']=$auditLogs; auditAction($data,$currentUser,'RESET_SCHEDULE','Reference schedule restored.'); saveData($data); setFlash('Reference schedule restored.'); }
+    if ($action === 'reset_data') { $users=$data['users']; $nextUserId=$data['next_user_id']; $auditLogs=$data['audit_logs']; $procedures=$data['procedures']??[]; $data=initialData(); $data['procedures']=$procedures; $data['users']=$users; $data['next_user_id']=$nextUserId; $data['audit_logs']=$auditLogs; auditAction($data,$currentUser,'RESET_SCHEDULE','Reference schedule restored.'); saveData($data); setFlash('Reference schedule restored.'); }
     $returnWeek=isset($_POST['return_ww']) ? max(1,min($weekCount,(int)$_POST['return_ww'])) : 0;
     header('Location: '.$_SERVER['PHP_SELF'].($returnWeek?'?view=dashboard&ww='.$returnWeek.'&year='.$calendarYear:((($_GET['view']??'')==='manage')?$manageScheduleUrl:''))); exit;
 }
@@ -3181,7 +3150,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
    <b style="margin-left:auto">Callback Pending QA Approval</b>
    <?php elseif ($checklist && $canSubmitPm): ?>
    <?php if (($callbackReview['status'] ?? '') === 'returned'): ?><span>Callback returned by QA · <?=e($callbackReview['review']['comment'])?></span><?php endif; ?>
-   <button type="button" class="btn" style="margin-left:auto" onclick='openCallback(<?=json_encode(['record_index'=>(int)$log['_record_index'],'callback_key'=>$callbackKey,'callback_version'=>count($log['callback_history']??[]),'requires_qa'=>$qaRules['callback']||$callbackReview!==null,'equipment_id'=>(int)$recordEquipment['id'],'equipment_code'=>$recordEquipment['code'],'equipment_name'=>$recordEquipment['name'],'week'=>(int)($log['week']??0),'frequency'=>(string)($log['frequency']??''),'checklist'=>$checklist,'last_callback_action'=>(string)($log['last_callback_action']??'')],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Callback</button><?php endif; ?><button type="button" class="btn secondary" onclick="printRecord('<?=e($sheetId)?>')">Export PDF</button></div>
+   <button type="button" class="btn" style="margin-left:auto" onclick='openCallback(<?=json_encode(['record_index'=>(int)$log['_record_index'],'callback_key'=>$callbackKey,'callback_version'=>count($log['callback_history']??[]),'equipment_id'=>(int)$recordEquipment['id'],'equipment_code'=>$recordEquipment['code'],'equipment_name'=>$recordEquipment['name'],'week'=>(int)($log['week']??0),'frequency'=>(string)($log['frequency']??''),'checklist'=>$checklist,'last_callback_action'=>(string)($log['last_callback_action']??'')],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Callback</button><?php endif; ?><button type="button" class="btn secondary" onclick="printRecord('<?=e($sheetId)?>')">Export PDF</button></div>
    <div class="record-meta"><div><b>Machine</b><br><?=e($recordEquipment['name'])?></div><div><b>Equipment ID</b><br><?=e($recordEquipment['code'])?></div><div><b><?=isset($log['qa_approval'])?'PM Work Date':'Completion Date'?></b><br><?=e(!empty($log['completed_on'])?(new DateTimeImmutable($log['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($log['frequency']??'')).' – '.frequencyName((string)($log['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($log['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($log['created_at'])?date('d/m/Y H:i:s',strtotime($log['created_at'])):'—')?></div><div><b>Reference Document #</b><br>FF ASM 10</div><div><b>Overall Remarks</b><br><?=e((string)($log['remarks']??'—'))?></div></div>
    <?php if (isset($log['qa_approval'])): $qa = $log['qa_approval']; ?>
    <div class="record-meta">
@@ -3437,16 +3406,12 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php elseif($view==='configuration' && $isAdministrator):?>
 <section class="panel" style="margin-top:16px" id="qa-settings">
  <h2>System Configuration</h2>
- <h3>QA Approval Settings</h3>
- <form method="post">
-  <input type="hidden" name="action" value="save_qa_rules">
-  <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
-  <p>Require QA approval for the selected items.</p>
-  <?php foreach (QA_RULE_LABELS as $rule => $label): ?>
-  <p><label><input type="checkbox" name="qa_rules[<?=e($rule)?>]" value="1" <?=$qaRules[$rule] ? 'checked' : ''?>> <?=e($label)?></label></p>
-  <?php endforeach; ?>
-  <button>Save QA Settings</button>
- </form>
+ <h3>QA Approval Rules</h3>
+ <ul>
+  <li>PM submitted on or before its scheduled due date closes after the checklist is completed.</li>
+  <li>PM submitted after its due date requires QA approval.</li>
+  <li>Callbacks go to Maintenance for correction, then to QA for approval.</li>
+ </ul>
 </section>
 <?php elseif($view==='admin' && $isAdministrator):?>
 <section class="panel"><h2>PM Email Notifications</h2><p>Automatic due-list emails are sent to approved employees who have a valid email address and enabled notifications, at 8:00 a.m. India time, 7 days before the due date, 2 days before, and daily from the due date until closure. Each email lists the due date.</p><div style="display:flex;gap:12px;flex-wrap:wrap"><form method="post"><input type="hidden" name="action" value="send_test_email"><button class="btn secondary">Send Brevo API Test Email to Admin</button></form><form method="post"><input type="hidden" name="action" value="send_due_email"><button>Send Due Email Now</button></form></div><small>Brevo test recipient: <?=e((string)($currentUser['email']??'No Admin email set — update My Profile first'))?>. The Brevo test works even when there are no due PM items.</small></section>
@@ -3487,7 +3452,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <div class="modal" id="callbackModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Callback Checklist</h2><p id="callbackLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="callback_pm">
 <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
 <input type="hidden" name="callback_key" id="callbackKey">
-<input type="hidden" name="callback_version" id="callbackVersion"><input type="hidden" name="record_index" id="callbackRecordIndex"><input type="hidden" name="equipment_id" id="callbackEquipmentId"><input type="hidden" name="record_ww" id="callbackWorkWeek"><label class="field">Callback Date<input value="<?=date('d/m/Y')?>" readonly></label><label class="field">Updated By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input value="FF ASM 10" readonly></label><div class="field full"><h3>Update PM Checklist</h3><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="callbackChecklistBody"></tbody></table></div><small>Review every item. An NG result requires remarks.</small></div><label class="field full">Action Performed / Callback Remarks<textarea name="callback_action" id="callbackAction" rows="4" placeholder="Describe the problem found and the corrective action performed before returning the machine to production." required></textarea></label><button type="button" class="btn secondary" onclick="closeModal('callbackModal')">Cancel</button><button id="callbackSubmit">Save Callback Update</button></form></div></div>
+<input type="hidden" name="callback_version" id="callbackVersion"><input type="hidden" name="record_index" id="callbackRecordIndex"><input type="hidden" name="equipment_id" id="callbackEquipmentId"><input type="hidden" name="record_ww" id="callbackWorkWeek"><label class="field">Callback Date<input value="<?=date('d/m/Y')?>" readonly></label><label class="field">Updated By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input value="FF ASM 10" readonly></label><div class="field full"><h3>Update PM Checklist</h3><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="callbackChecklistBody"></tbody></table></div><small>Review every item. An NG result requires remarks.</small></div><label class="field full">Action Performed / Callback Remarks<textarea name="callback_action" id="callbackAction" rows="4" placeholder="Describe the problem found and the corrective action performed before returning the machine to production." required></textarea></label><button type="button" class="btn secondary" onclick="closeModal('callbackModal')">Cancel</button><button >Assign Callback to Maintenance</button></form></div></div>
 <script>
 const frequencies=['','W','M','Q','H','A'];
 const checklistTemplates=<?=json_encode($data['checklist_templates']??[],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)?>;
@@ -3591,7 +3556,6 @@ function openCallback(record){
  document.getElementById('callbackRecordIndex').value=record.record_index;
  document.getElementById('callbackKey').value=record.callback_key;
  document.getElementById('callbackVersion').value=record.callback_version;
- document.getElementById('callbackSubmit').textContent=record.requires_qa?'Submit Callback for QA':'Save Callback Update';
  document.getElementById('callbackEquipmentId').value=record.equipment_id;
  document.getElementById('callbackWorkWeek').value=record.week;
  document.getElementById('callbackLabel').textContent=record.equipment_code+' · '+record.equipment_name+' · WW'+String(record.week).padStart(2,'0')+' · '+frequencyName(record.frequency);
