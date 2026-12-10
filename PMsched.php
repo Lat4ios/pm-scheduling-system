@@ -974,77 +974,79 @@ function importPmCalendar(array &$data): void {
 function besiChecklistItems(): array {
     // DB2100_HSI_PM_Checklist_All_Frequencies.xlsx, Rev. 0.
     return [
-        ['General - Safety covers and warning decals (Ref. 1.2.1) — Condition: Covers securely fastened; decals present and undamaged', 'S'],
-        ['Substrate Handler - Strip handler process support (Ref. 1.3.1) — Condition: Clean; no residue; do not touch die sensor with ethanol', 'S'],
-        ['Substrate Handler - Strip handler clamps (Ref. 1.3.1) — Condition: Clean and free of epoxy/residue', 'S'],
-        ['Substrate Handler - Down-holder rails (Ref. 1.3.1) — Condition: Lower surfaces clean; rails correctly reinstalled', 'S'],
-        ['Substrate Handler - Roll-out upper and lower rollers (Ref. 1.3.1) — Condition: Clean and freely rotating', 'S'],
-        ['Substrate Handler - Strip Marking Unit stamps (Ref. 1.3.1) — Condition: Stamps clean; holder and pneumatic hoses correctly reinstalled', 'S'],
-        ['Dispenser - Epoxy dispenser nozzle/capillary (Ref. 1.4.1) — Condition: Flushed and clean; capillary correctly reinstalled', 'S'],
-        ['Dispenser - Epoxy dispenser rocker and holder (Ref. 1.4.1) — Condition: Clean and correctly reinstalled', 'S'],
-        ['Dual Dispenser - Dual dispenser nozzles/capillaries (Ref. 1.5.1) — Condition: Flushed and clean; capillaries correctly reinstalled', 'S'],
-        ['Dual Dispenser - Dual dispenser rocker (Ref. 1.5.1) — Condition: Clean and correctly reinstalled', 'S'],
-        ['Finalization - Initialize machine after maintenance (Ref. 1.6) — Condition: Emergency stop released; machine initialized without error', 'S'],
-        ['Substrate Handler - Magazine Handler X rod push-in cleaning and lubrication (Ref. 2.2.1) — Condition: Rod clean; correct lubricant applied; smooth movement', 'H'],
-        ['Pick & Place - Z axis cleaning and lubrication (Ref. 2.3.1) — Condition: Axis clean; correct lubricant applied; smooth movement', 'H'],
-        ['Pick & Place - Bond head cleaning and check - HFBH 3.2 (Ref. 2.3.2) — Condition: Bond head clean; checks completed; no damage or abnormality', 'H'],
-        ['Pick & Place - Bond head cleaning and check - HPBH 2.0 (Ref. 2.3.3) — Condition: Bond head clean; checks completed; no damage or abnormality', 'H'],
-        ['Pick & Place - Die sensor cleaning (Ref. 2.3.4) — Condition: Sensor clean and undamaged; sensing function normal', 'H'],
-        ['Pick & Place - Liquid Cooling System coolant level (Ref. 2.3.5) — Condition: Coolant level within specified range; no leakage', 'H'],
-        ['Die Carrier - Die ejector needle actuator lubrication (Ref. 2.4.1) — Condition: Correct lubricant applied; actuator moves smoothly', 'H'],
-        ['Base - Ionizer check (Ref. 2.7.1) — Condition: Ionizer clean and operating normally', 'H'],
-        ['Vision - DVI vision camera lens (Ref. 2.8.1) — Condition: Lens clean; image clear', 'H'],
-        ['Vision - PVI vision camera lens (Ref. 2.8.1) — Condition: Lens clean; image clear', 'H'],
-        ['Vision - BVI vision camera lens (Ref. 2.8.1) — Condition: Lens clean; image clear', 'H'],
-        ['Vision - UVI vision camera lens (Ref. 2.8.1) — Condition: Lens clean; image clear', 'H'],
-        ['Substrate Handler - Top Stack Loader cleaning and lubrication (Ref. 3.2.1) — Condition: Clean; correct lubrication; smooth movement', 'A'],
-        ['Substrate Handler - Magazine Handler cleaning and lubrication (Ref. 3.2.2) — Condition: Clean; correct lubrication; smooth movement', 'A'],
-        ['Substrate Handler - Strip Handler X guide rail cleaning and lubrication (Ref. 3.2.3) — Condition: Guide rail clean and lubricated; smooth movement', 'A'],
-        ['Substrate Handler - Strip Handler roll-out cleaning and lubrication (Ref. 3.2.4) — Condition: Roll-out clean and lubricated; smooth movement', 'A'],
-        ['Pick & Place - XMM cleaning and lubrication (Ref. 3.3.1) — Condition: Lead screw/guide surfaces clean and lubricated', 'A'],
-        ['Pick & Place - Y axis linear guide lubrication (Ref. 3.3.2) — Condition: Correct lubricant applied; smooth movement', 'A'],
-        ['Pick & Place - Phi axis drive belt check and adjustment (Ref. 3.3.3) — Condition: Belt undamaged and tension within specification', 'A'],
-        ['Pick & Place - Bond Vision shuttle cleaning (Ref. 3.3.4) — Condition: Shuttle clean; smooth travel', 'A'],
-        ['Pick & Place - Bond Vision shuttle belt tension adjustment (Ref. 3.3.5) — Condition: Belt undamaged and tension within specification', 'A'],
-        ['Pick & Place - Bond head removal (Ref. 3.3.6) — Condition: Bond head safely removed per procedure; connectors/components protected', 'A'],
-        ['Pick & Place - HFBH 3.2 bond head cleaning (Ref. 3.3.7) — Condition: Bond head components clean and undamaged', 'A'],
-        ['Pick & Place - HFBH 3.2 bond head sealing replacement (Ref. 3.3.8) — Condition: New pneumatic sealing installed; no leakage', 'A'],
-        ['Pick & Place - HPBH 2.0 bond head ESD brush check (Ref. 3.3.9) — Condition: Brush condition acceptable; replace if worn/damaged', 'A'],
-        ['Pick & Place - HPBH 2.0 bond head lubrication (Ref. 3.3.10) — Condition: Correct lubricant applied to specified points', 'A'],
-        ['Pick & Place - HPBH 2.0 bond head cleaning (Ref. 3.3.11) — Condition: Bond head components clean and undamaged', 'A'],
-        ['Pick & Place - Bond head installation (Ref. 3.3.12) — Condition: Bond head correctly installed and secured', 'A'],
-        ['Pick & Place - Bond head vacuum valve replacement (Ref. 3.3.13) — Condition: New valve installed; vacuum function normal', 'A'],
-        ['Pick & Place - Bond head vacuum filter check (Ref. 3.3.14) — Condition: Filter clean/serviceable; replace if required', 'A'],
-        ['Pick & Place - Liquid Cooling System insulation check (Ref. 3.3.15) — Condition: Insulation intact; no condensation or leakage', 'A'],
-        ['Pick & Place - BHMS cleaning and lubrication (Ref. 3.3.16) — Condition: BHMS clean and lubricated; movement/measurement normal', 'A'],
-        ['Die Carrier - Die ejector cleaning and lubrication (Ref. 3.4.1) — Condition: Assembly clean and lubricated; smooth movement', 'A'],
-        ['Die Carrier - Wafer table drive belt check and adjustment (Ref. 3.4.2) — Condition: Belt undamaged and tension within specification', 'A'],
-        ['Die Carrier - Wafer table cleaning and lubrication (Ref. 3.4.3) — Condition: Table/guide clean and lubricated; smooth movement', 'A'],
-        ['Die Carrier - Expansion Unit cleaning and lubrication (Ref. 3.4.4) — Condition: Unit clean and lubricated; smooth movement', 'A'],
-        ['Die Carrier - Expansion Unit check and adjustment (Ref. 3.4.5) — Condition: Operation and adjustment within specification', 'A'],
-        ['Die Carrier - Wafer gripper cleaning and lubrication (Ref. 3.4.6) — Condition: Gripper clean and lubricated; movement normal', 'A'],
-        ['Die Carrier - Wafer gripper drive belt check and adjustment (Ref. 3.4.7) — Condition: Belt undamaged and tension within specification', 'A'],
-        ['Die Carrier - Cassette lift drive belt check and adjustment (Ref. 3.4.8) — Condition: Belt undamaged and tension within specification', 'A'],
-        ['Die Carrier - Cassette lift Z axis cleaning and lubrication (Ref. 3.4.9) — Condition: Axis clean and lubricated; smooth movement', 'A'],
-        ['Die Carrier - Cassette lift shock absorber check (Ref. 3.4.10) — Condition: Shock absorber functional; replace if defective', 'A'],
-        ['Dispenser - Dispenser cleaning and lubrication (Ref. 3.5.1) — Condition: Dispenser clean and lubricated; motion normal', 'A'],
-        ['Dispenser - Z axis drive belt check and adjustment (Ref. 3.5.2) — Condition: Belt undamaged and tension within specification', 'A'],
-        ['Dual Dispenser - Preparation for yearly maintenance (Ref. 3.6.1) — Condition: Dual dispenser safely prepared per procedure', 'A'],
-        ['Dual Dispenser - Dual dispenser cleaning and lubrication (Ref. 3.6.2) — Condition: Assembly clean and lubricated; motion normal', 'A'],
-        ['Dual Dispenser - Dual dispenser drive belts cleaning and check (Ref. 3.6.3) — Condition: Belts clean, undamaged and correctly tensioned', 'A'],
-        ['Base - Base overall cleaning (Ref. 3.7.1) — Condition: Machine base and internal areas clean', 'A'],
-        ['Base - Filter pad cleaning (Ref. 3.7.2) — Condition: Filter pad clean and correctly reinstalled', 'A'],
-        ['Base - Air Maintenance Unit filter replacement (Ref. 3.7.3) — Condition: New air and sub-micro filters installed; no leakage', 'A'],
-        ['Base - Clean Kit filter replacement (Ref. 3.7.4) — Condition: New filter installed correctly', 'A'],
-        ['Finalization - Mount covers (Ref. 3.8.1) — Condition: All covers installed and securely fastened', 'A'],
-        ['Finalization - Initialize and run in axes (Ref. 3.8.2) — Condition: All axes initialized/run-in without error', 'A'],
-        ['Finalization - Calibration (Ref. 3.8.3) — Condition: Required calibrations completed and results within specification', 'A'],
-        ['Dual Dispenser - Finalize yearly maintenance (Ref. 3.6.4) — Condition: Dual dispenser reassembled and operational', 'A'],
+        ['General - Safety covers and warning decals — Condition: Covers securely fastened; decals present and undamaged', 'S'],
+        ['Substrate Handler - Strip handler process support — Condition: Clean; no residue; do not touch die sensor with ethanol', 'S'],
+        ['Substrate Handler - Strip handler clamps — Condition: Clean and free of epoxy/residue', 'S'],
+        ['Substrate Handler - Down-holder rails — Condition: Lower surfaces clean; rails correctly reinstalled', 'S'],
+        ['Substrate Handler - Roll-out upper and lower rollers — Condition: Clean and freely rotating', 'S'],
+        ['Substrate Handler - Strip Marking Unit stamps — Condition: Stamps clean; holder and pneumatic hoses correctly reinstalled', 'S'],
+        ['Dispenser - Epoxy dispenser nozzle/capillary — Condition: Flushed and clean; capillary correctly reinstalled', 'S'],
+        ['Dispenser - Epoxy dispenser rocker and holder — Condition: Clean and correctly reinstalled', 'S'],
+        ['Dual Dispenser - Dual dispenser nozzles/capillaries — Condition: Flushed and clean; capillaries correctly reinstalled', 'S'],
+        ['Dual Dispenser - Dual dispenser rocker — Condition: Clean and correctly reinstalled', 'S'],
+        ['Finalization - Initialize machine after maintenance — Condition: Emergency stop released; machine initialized without error', 'S'],
+        ['Substrate Handler - Magazine Handler X rod push-in cleaning and lubrication — Condition: Rod clean; correct lubricant applied; smooth movement', 'H'],
+        ['Pick & Place - Z axis cleaning and lubrication — Condition: Axis clean; correct lubricant applied; smooth movement', 'H'],
+        ['Pick & Place - Bond head cleaning and check - HFBH 3.2 — Condition: Bond head clean; checks completed; no damage or abnormality', 'H'],
+        ['Pick & Place - Bond head cleaning and check - HPBH 2.0 — Condition: Bond head clean; checks completed; no damage or abnormality', 'H'],
+        ['Pick & Place - Die sensor cleaning — Condition: Sensor clean and undamaged; sensing function normal', 'H'],
+        ['Pick & Place - Liquid Cooling System coolant level — Condition: Coolant level within specified range; no leakage', 'H'],
+        ['Die Carrier - Die ejector needle actuator lubrication — Condition: Correct lubricant applied; actuator moves smoothly', 'H'],
+        ['Base - Ionizer check — Condition: Ionizer clean and operating normally', 'H'],
+        ['Vision - DVI vision camera lens — Condition: Lens clean; image clear', 'H'],
+        ['Vision - PVI vision camera lens — Condition: Lens clean; image clear', 'H'],
+        ['Vision - BVI vision camera lens — Condition: Lens clean; image clear', 'H'],
+        ['Vision - UVI vision camera lens — Condition: Lens clean; image clear', 'H'],
+        ['Substrate Handler - Top Stack Loader cleaning and lubrication — Condition: Clean; correct lubrication; smooth movement', 'A'],
+        ['Substrate Handler - Magazine Handler cleaning and lubrication — Condition: Clean; correct lubrication; smooth movement', 'A'],
+        ['Substrate Handler - Strip Handler X guide rail cleaning and lubrication — Condition: Guide rail clean and lubricated; smooth movement', 'A'],
+        ['Substrate Handler - Strip Handler roll-out cleaning and lubrication — Condition: Roll-out clean and lubricated; smooth movement', 'A'],
+        ['Pick & Place - XMM cleaning and lubrication — Condition: Lead screw/guide surfaces clean and lubricated', 'A'],
+        ['Pick & Place - Y axis linear guide lubrication — Condition: Correct lubricant applied; smooth movement', 'A'],
+        ['Pick & Place - Phi axis drive belt check and adjustment — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Pick & Place - Bond Vision shuttle cleaning — Condition: Shuttle clean; smooth travel', 'A'],
+        ['Pick & Place - Bond Vision shuttle belt tension adjustment — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Pick & Place - Bond head removal — Condition: Bond head safely removed per procedure; connectors/components protected', 'A'],
+        ['Pick & Place - HFBH 3.2 bond head cleaning — Condition: Bond head components clean and undamaged', 'A'],
+        ['Pick & Place - HFBH 3.2 bond head sealing replacement — Condition: New pneumatic sealing installed; no leakage', 'A'],
+        ['Pick & Place - HPBH 2.0 bond head ESD brush check — Condition: Brush condition acceptable; replace if worn/damaged', 'A'],
+        ['Pick & Place - HPBH 2.0 bond head lubrication — Condition: Correct lubricant applied to specified points', 'A'],
+        ['Pick & Place - HPBH 2.0 bond head cleaning — Condition: Bond head components clean and undamaged', 'A'],
+        ['Pick & Place - Bond head installation — Condition: Bond head correctly installed and secured', 'A'],
+        ['Pick & Place - Bond head vacuum valve replacement — Condition: New valve installed; vacuum function normal', 'A'],
+        ['Pick & Place - Bond head vacuum filter check — Condition: Filter clean/serviceable; replace if required', 'A'],
+        ['Pick & Place - Liquid Cooling System insulation check — Condition: Insulation intact; no condensation or leakage', 'A'],
+        ['Pick & Place - BHMS cleaning and lubrication — Condition: BHMS clean and lubricated; movement/measurement normal', 'A'],
+        ['Die Carrier - Die ejector cleaning and lubrication — Condition: Assembly clean and lubricated; smooth movement', 'A'],
+        ['Die Carrier - Wafer table drive belt check and adjustment — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Die Carrier - Wafer table cleaning and lubrication — Condition: Table/guide clean and lubricated; smooth movement', 'A'],
+        ['Die Carrier - Expansion Unit cleaning and lubrication — Condition: Unit clean and lubricated; smooth movement', 'A'],
+        ['Die Carrier - Expansion Unit check and adjustment — Condition: Operation and adjustment within specification', 'A'],
+        ['Die Carrier - Wafer gripper cleaning and lubrication — Condition: Gripper clean and lubricated; movement normal', 'A'],
+        ['Die Carrier - Wafer gripper drive belt check and adjustment — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Die Carrier - Cassette lift drive belt check and adjustment — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Die Carrier - Cassette lift Z axis cleaning and lubrication — Condition: Axis clean and lubricated; smooth movement', 'A'],
+        ['Die Carrier - Cassette lift shock absorber check — Condition: Shock absorber functional; replace if defective', 'A'],
+        ['Dispenser - Dispenser cleaning and lubrication — Condition: Dispenser clean and lubricated; motion normal', 'A'],
+        ['Dispenser - Z axis drive belt check and adjustment — Condition: Belt undamaged and tension within specification', 'A'],
+        ['Dual Dispenser - Preparation for yearly maintenance — Condition: Dual dispenser safely prepared per procedure', 'A'],
+        ['Dual Dispenser - Dual dispenser cleaning and lubrication — Condition: Assembly clean and lubricated; motion normal', 'A'],
+        ['Dual Dispenser - Dual dispenser drive belts cleaning and check — Condition: Belts clean, undamaged and correctly tensioned', 'A'],
+        ['Base - Base overall cleaning — Condition: Machine base and internal areas clean', 'A'],
+        ['Base - Filter pad cleaning — Condition: Filter pad clean and correctly reinstalled', 'A'],
+        ['Base - Air Maintenance Unit filter replacement — Condition: New air and sub-micro filters installed; no leakage', 'A'],
+        ['Base - Clean Kit filter replacement — Condition: New filter installed correctly', 'A'],
+        ['Finalization - Mount covers — Condition: All covers installed and securely fastened', 'A'],
+        ['Finalization - Initialize and run in axes — Condition: All axes initialized/run-in without error', 'A'],
+        ['Finalization - Calibration — Condition: Required calibrations completed and results within specification', 'A'],
+        ['Dual Dispenser - Finalize yearly maintenance — Condition: Dual dispenser reassembled and operational', 'A'],
     ];
 }
 
-function importBesiPm2027(array &$data): void {
-    if (!empty($data['besi_pm_2027_imported'])) return;
+function importBesiPm2027(array &$data, bool $includeQuarterly = false): void {
+    $importFlag = $includeQuarterly ? 'besi_pm_2027_quarterly_imported' : 'besi_pm_2027_imported';
+    if (!empty($data[$importFlag])) return;
+    if ($includeQuarterly && empty($data['besi_pm_2027_imported'])) return;
 
     $model = 'ESEC2100hsi';
     if (!findChecklistTemplateByModel($data, $model)) {
@@ -1079,11 +1081,15 @@ function importBesiPm2027(array &$data): void {
         $index = $machineIndexes[$code] ?? null;
         $machine = $index === null ? [] : $data['equipment'][$index];
         $plan = $machine['calendar_by_year'][$year] ?? [];
-        if (array_filter($plan['schedule'] ?? []) || array_filter($plan['due_dates'] ?? [])) continue;
-        $plan['schedule'] = $plan['due_dates'] = array_fill(0, $weeks, '');
-        foreach ([26=>'H', 52=>'A'] as $targetWeek => $frequency) {
+        if (!$includeQuarterly && (array_filter($plan['schedule'] ?? []) || array_filter($plan['due_dates'] ?? []))) continue;
+        $plan['schedule'] = array_pad($plan['schedule'] ?? [], $weeks, '');
+        $plan['due_dates'] = array_pad($plan['due_dates'] ?? [], $weeks, '');
+        $targets = $includeQuarterly ? [13=>'Q', 39=>'Q'] : [26=>'H', 52=>'A'];
+        foreach ($targets as $targetWeek => $frequency) {
+            if ($includeQuarterly && in_array('Q', array_slice($plan['schedule'], $targetWeek-3, 3), true)) continue;
             $scheduled = false;
             foreach ([$targetWeek, $targetWeek - 1, $targetWeek - 2] as $week) {
+                if ($plan['schedule'][$week-1] !== '' || $plan['due_dates'][$week-1] !== '') continue;
                 $weekStart = (new DateTimeImmutable())->setISODate($year, $week);
                 foreach (array_unique([$preferredDay, 3, 4, 5, 6, 1, 2]) as $day) {
                     $date = $weekStart->modify('+'.($day - 1).' days')->format('Y-m-d');
@@ -1102,18 +1108,20 @@ function importBesiPm2027(array &$data): void {
                 return;
             }
         }
-        $plan['planned_frequencies'] = ['H','A'];
-        $plan['planned_frequency'] = 'H';
-        $plan['planned_due_date'] = current(array_filter($plan['due_dates']));
-        $plan['enrolled_on'] = $plan['planned_due_date'];
-        $plan['start_week'] = array_key_first(array_filter($plan['schedule'])) + 1;
+        $plan['planned_frequencies'] = array_values(array_unique(array_filter($plan['schedule'])));
+        if (!$includeQuarterly) {
+            $plan['planned_frequency'] = 'H';
+            $plan['planned_due_date'] = current(array_filter($plan['due_dates']));
+            $plan['enrolled_on'] = $plan['planned_due_date'];
+            $plan['start_week'] = array_key_first(array_filter($plan['schedule'])) + 1;
+        }
         if ($index === null) {
             $data['equipment'][] = ['id'=>$data['next_id']++, 'name'=>'BESI ESEC 2100 HSI Die Bonder', 'code'=>$code, 'schedule'=>[], 'due_dates'=>[]];
             $index = array_key_last($data['equipment']);
         }
         $data['equipment'][$index]['calendar_by_year'][$year] = $plan;
     }
-    $data['besi_pm_2027_imported'] = true;
+    $data[$importFlag] = true;
     saveData($data);
 }
 
@@ -1928,12 +1936,25 @@ foreach ($data['users'] as &$securityUser) {
 }
 unset($securityUser);
 if (!isset($data['audit_logs']) || !is_array($data['audit_logs'])) { $data['audit_logs']=[]; $securityChanged=true; }
+if ((int)($data['checklist_schema_version'] ?? 0) < 7) {
+    foreach ($data['checklist_templates'] as &$template) {
+        if (strcasecmp(trim($template['model_number']), 'ESEC2100hsi') !== 0 || !isset($template['items'])) continue;
+        foreach ($template['items'] as &$item) {
+            $item['check_item'] = preg_replace('/\h+\(Ref\.\h+[^)]+\)/i', '', $item['check_item']);
+        }
+        unset($item);
+    }
+    unset($template);
+    $data['checklist_schema_version'] = 7;
+    $securityChanged = true;
+}
 if ($securityChanged) saveData($data);
 $currentUser=isset($_SESSION['user_id']) ? findUser($data,(int)$_SESSION['user_id']) : null;
 if ($currentUser && ($currentUser['status']??'')!=='approved') { unset($_SESSION['user_id']); $currentUser=null; }
 
 importPmCalendar($data);
 importBesiPm2027($data);
+importBesiPm2027($data, true);
 
 // Scheduled and manual reminders use the same loaded calendar and completion records.
 if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
