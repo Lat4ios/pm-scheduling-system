@@ -1,6 +1,8 @@
 {
   "name": "company/pm-scheduling-system",
-  "description": "PM Scheduling System (no third-party PHP dependencies; email is sent through the Brevo HTTPS API)",
+  "description": "PM Scheduling System with Cloudflare R2 procedure PDF storage",
   "type": "project",
-  "require": {}
+  "require": {
+    "aws/aws-sdk-php": "^3.300"
+  }
 }

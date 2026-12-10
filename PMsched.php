@@ -1493,6 +1493,80 @@ function procedureEquipmentOptions(array $data): array {
     return $options;
 }
 
+/** Cloudflare R2 storage for procedure PDFs (S3-compatible). */
+function procedureR2Configured(): bool {
+    foreach (['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET'] as $key) {
+        if (trim((string)getenv($key)) === '') return false;
+    }
+    return true;
+}
+
+function procedureR2Client(): ?\Aws\S3\S3Client {
+    if (!procedureR2Configured() || !class_exists(\Aws\S3\S3Client::class)) return null;
+    static $client = null;
+    if ($client === null) {
+        $account = trim((string)getenv('R2_ACCOUNT_ID'));
+        $client = new \Aws\S3\S3Client([
+            'version' => 'latest',
+            'region' => 'auto',
+            'endpoint' => 'https://' . $account . '.r2.cloudflarestorage.com',
+            'use_path_style_endpoint' => true,
+            'credentials' => [
+                'key' => (string)getenv('R2_ACCESS_KEY_ID'),
+                'secret' => (string)getenv('R2_SECRET_ACCESS_KEY'),
+            ],
+            'http' => ['connect_timeout' => 10, 'timeout' => 60],
+        ]);
+    }
+    return $client;
+}
+
+function procedureR2Key(string $file): string {
+    if (!preg_match('/^[a-f0-9]{32}\.pdf$/D', $file)) return '';
+    return 'pm-procedures/' . $file;
+}
+
+function uploadProcedurePdfToR2(string $temporaryPath, string $file): bool {
+    $client = procedureR2Client();
+    $key = procedureR2Key($file);
+    if (!$client || $key === '' || !is_file($temporaryPath)) return false;
+    try {
+        $client->putObject([
+            'Bucket' => (string)getenv('R2_BUCKET'),
+            'Key' => $key,
+            'SourceFile' => $temporaryPath,
+            'ContentType' => 'application/pdf',
+            'Metadata' => ['purpose' => 'pm-procedure'],
+        ]);
+        return true;
+    } catch (\Throwable $exception) {
+        error_log('Cloudflare R2 procedure upload failed: ' . $exception->getMessage());
+        return false;
+    }
+}
+
+function readProcedurePdfFromR2(string $key): ?string {
+    $client = procedureR2Client();
+    if (!$client || !preg_match('#^pm-procedures/[a-f0-9]{32}\.pdf$#D', $key)) return null;
+    try {
+        $result = $client->getObject(['Bucket' => (string)getenv('R2_BUCKET'), 'Key' => $key]);
+        return $result['Body']->getContents();
+    } catch (\Throwable $exception) {
+        error_log('Cloudflare R2 procedure read failed: ' . $exception->getMessage());
+        return null;
+    }
+}
+
+function deleteProcedurePdfFromR2(string $key): void {
+    $client = procedureR2Client();
+    if (!$client || !preg_match('#^pm-procedures/[a-f0-9]{32}\.pdf$#D', $key)) return;
+    try {
+        $client->deleteObject(['Bucket' => (string)getenv('R2_BUCKET'), 'Key' => $key]);
+    } catch (\Throwable $exception) {
+        error_log('Cloudflare R2 procedure delete failed: ' . $exception->getMessage());
+    }
+}
+
 function procedureDirectory(bool $create = false, ?string $location = null): string {
     $webRoot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
     if ($webRoot === false || $webRoot === '') return '';
@@ -2057,14 +2131,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['download_json'])) {
     exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['export_procedure_pdfs'])) {
+    if (!$currentUser || !$canManageMachines) { http_response_code(403); exit('Administrator access required.'); }
+    if (!class_exists(ZipArchive::class)) { http_response_code(500); exit('ZIP support is unavailable on this server.'); }
+    $temporaryZip = tempnam(sys_get_temp_dir(), 'pm-procedures-');
+    if ($temporaryZip === false) { http_response_code(500); exit('Could not prepare the PDF export.'); }
+    $zip = new ZipArchive();
+    if ($zip->open($temporaryZip, ZipArchive::OVERWRITE) !== true) { @unlink($temporaryZip); http_response_code(500); exit('Could not create the PDF export.'); }
+    $added = 0;
+    foreach (($data['procedures'] ?? []) as $procedureId => $procedure) {
+        $pdfBytes = null;
+        $storageKey = (string)($procedure['storage_key'] ?? '');
+        if ($storageKey !== '') $pdfBytes = readProcedurePdfFromR2($storageKey);
+        if ($pdfBytes === null) {
+            $localPath = findProcedureAttachment($procedure);
+            if ($localPath !== '') $pdfBytes = @file_get_contents($localPath);
+        }
+        if (!is_string($pdfBytes) || $pdfBytes === '') continue;
+        $baseName = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', (string)($procedure['title'] ?? 'Procedure')), '-');
+        if ($baseName === '') $baseName = 'Procedure';
+        $zipName = sprintf('%04d_%s.pdf', ++$added, substr($baseName, 0, 100));
+        $zip->addFromString($zipName, $pdfBytes);
+    }
+    $zip->close();
+    if ($added === 0) { @unlink($temporaryZip); http_response_code(404); exit('No procedure PDFs were found to export.'); }
+    $downloadName = 'PM_Procedure_PDFs_' . date('Ymd_His') . '.zip';
+    header('Content-Type: application/zip');
+    header('Content-Disposition: attachment; filename="' . $downloadName . '"');
+    header('Content-Length: ' . filesize($temporaryZip));
+    header('Cache-Control: private, no-store');
+    readfile($temporaryZip);
+    @unlink($temporaryZip);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     if (!$currentUser) { http_response_code(403); exit('Approved login required.'); }
     $id = (string)$_GET['procedure_pdf'];
     $procedure = $data['procedures'][$id] ?? null;
     if ($isEngineer) requireEngineerAccess(isset($engineerScope['procedures'][$id]));
-    $path = $procedure ? findProcedureAttachment($procedure) : '';
+    $remoteKey = (string)($procedure['storage_key'] ?? '');
+    $remotePdf = $remoteKey !== '' ? readProcedurePdfFromR2($remoteKey) : null;
+    $path = ($remoteKey === '' || $remotePdf === null) ? ($procedure ? findProcedureAttachment($procedure) : '') : '';
     $stream = $path !== '' ? @fopen($path, 'rb') : false;
-    if (!$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
+    if ($remotePdf === null && !$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
     $name = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', $procedure['title']), '-');
     $name = ($name !== '' ? substr($name, 0, 100) : 'Procedure').'.pdf';
     $disposition = ($_GET['download'] ?? '') === '1' ? 'attachment' : 'inline';
@@ -2074,8 +2184,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     header('Content-Disposition: '.$disposition.'; filename="'.$name.'"');
     if (isset($dataLock) && is_resource($dataLock)) { flock($dataLock, LOCK_UN); fclose($dataLock); }
     session_write_close();
-    fpassthru($stream);
-    fclose($stream);
+    if ($remotePdf !== null) {
+        header('Content-Length: ' . strlen($remotePdf));
+        echo $remotePdf;
+    } else {
+        fpassthru($stream);
+        fclose($stream);
+    }
     exit;
 }
 
@@ -2211,6 +2326,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $file = $existing['file'] ?? '';
         $error = '';
         $newPath = '';
+        $newStorageKey = '';
         $directory = '';
         if ($id !== '' && (!$existing || ($existing['edit_token'] ?? '') !== ($_POST['edit_token'] ?? ''))) {
             $error = 'The procedure has changed. Reopen it before editing.';
@@ -2231,11 +2347,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 || file_get_contents($temp, false, null, 0, 5) !== '%PDF-') {
                 $error = 'Choose a valid PDF file. PHP Fileinfo must be enabled.';
             } else {
-                $directory = procedureDirectory(true);
                 $file = bin2hex(random_bytes(16)).'.pdf';
-                $newPath = procedureFilePath($directory, $file, $selection['category'], $selection['machine'], $selection['model'], true);
-                if ($newPath === '' || !move_uploaded_file($temp, $newPath)) {
-                    $error = 'Procedure storage is unavailable. Check the private folder and its write permissions.';
+                if (procedureR2Configured() && procedureR2Client() !== null) {
+                    if (!uploadProcedurePdfToR2($temp, $file)) {
+                        $error = 'Cloudflare R2 upload failed. Check the R2 credentials, bucket name, and bucket permissions.';
+                    } else {
+                        $newStorageKey = procedureR2Key($file);
+                    }
+                } else {
+                    $error = 'Cloudflare R2 is not configured. Add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET in Render Environment before uploading procedures.';
                 }
             }
         }
@@ -2243,21 +2363,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $id = $id !== '' ? $id : bin2hex(random_bytes(16));
             $record = ['title'=>$title, 'aux_id'=>$auxId, 'code'=>$machineCode] + $selection;
             $record += ['file'=>$file, 'edit_token'=>bin2hex(random_bytes(16)), 'updated_at'=>date('c')];
-            $record['pdf_location'] = $newPath !== ''
-                ? $selection
-                : ($existing['pdf_location'] ?? array_intersect_key($existing ?? [], $selection));
+            if ($newStorageKey !== '') {
+                $record['storage_key'] = $newStorageKey;
+                unset($record['pdf_location']);
+            } elseif (!empty($existing['storage_key'])) {
+                $record['storage_key'] = $existing['storage_key'];
+            } else {
+                $record['pdf_location'] = $existing['pdf_location'] ?? array_intersect_key($existing ?? [], $selection);
+            }
             $data['procedures'][$id] = $record;
             auditAction($data,$currentUser,$existing ? 'REVISE_PROCEDURE' : 'ADD_PROCEDURE',
                 $record['title'].' · '.$record['model'].' · '.$record['machine'].' · '.$record['category']);
             try {
                 saveData($data);
             } catch (RuntimeException $exception) {
+                if ($newStorageKey !== '') deleteProcedurePdfFromR2($newStorageKey);
                 if ($newPath !== '') @unlink($newPath);
                 throw $exception;
             }
-            if ($existing && $newPath !== '') {
-                $oldPath = storedProcedurePdfPath($directory, $existing);
-                if ($oldPath !== '') @unlink($oldPath);
+            if ($existing && $newStorageKey !== '') {
+                if (!empty($existing['storage_key'])) {
+                    deleteProcedurePdfFromR2((string)$existing['storage_key']);
+                } else {
+                    $oldPath = findProcedureAttachment($existing);
+                    if ($oldPath !== '') @unlink($oldPath);
+                }
             }
             setFlash($existing ? 'Procedure updated.' : 'Procedure enrolled.');
         } else {
@@ -3514,6 +3644,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  </div>
  <?php endif; ?>
  <?php if ($canManageMachines): ?>
+ <div class="toolbar"><a class="btn secondary" href="?export_procedure_pdfs=1">Export All Procedure PDFs (ZIP)</a></div>
  <div id="procedureEditor">
   <h3><?=$editing ? 'Edit Procedure' : 'Enroll Procedure'?></h3>
   <form method="post" action="?view=procedure&amp;year=<?=$calendarYear?>" enctype="multipart/form-data" class="grid" style="max-width:800px">
