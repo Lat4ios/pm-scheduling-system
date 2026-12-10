@@ -1610,14 +1610,41 @@ function engineerStationScope(array $data, array $stations): array {
         if (isset($scope['models'][$model])) $scope['templates'][(int)$template['id']] = $model;
     }
     foreach ($data['procedures'] ?? [] as $id => $procedure) {
-        $auxId = (int)($procedure['aux_id'] ?? 0);
-        $code = normalizedMachineId((string)($procedure['code'] ?? ''));
-        if (($auxId || $code !== '') && (!$auxId || isset($scope['aux'][$auxId]))
-            && ($code === '' || isset($scope['codes'][$code]))) {
+        $station = procedureAssignedStation($procedure, $data['aux_information']);
+        if ($station !== '' && in_array($station, $stations, true)) {
             $scope['procedures'][$id] = true;
         }
     }
     return $scope;
+}
+
+function procedureAssignedStation(array $procedure, array $auxRows): string {
+    $auxId = (int)($procedure['aux_id'] ?? 0);
+    $code = normalizedMachineId((string)($procedure['code'] ?? ''));
+    $details = array_map(
+        fn($field) => strtolower(trim((string)($procedure[$field] ?? ''))),
+        ['machine', 'category', 'model']
+    );
+    $matches = [];
+    foreach ($auxRows as $row) {
+        $values = normalizeAuxInformationRow($row['values'] ?? []);
+        $rowCode = normalizedMachineId($values[0]);
+        $station = strtoupper($values[5]);
+        if ($auxId > 0 && (int)$row['id'] === $auxId) {
+            // A specific equipment link identifies the station even when others share its model.
+            if ($code === '' || $rowCode === $code) return $station;
+            // Conflicting identifiers need review by an administrator.
+            return '';
+        }
+        if ($code !== '') {
+            if ($rowCode === $code) $matches[$station] = true;
+        } elseif (!in_array('', $details, true)
+            && array_map('strtolower', [$values[1], $values[4], $values[7]]) === $details) {
+            // Older model-level procedures may lack both an Aux ID and a Machine ID.
+            $matches[$station] = true;
+        }
+    }
+    return count($matches) === 1 ? (string)array_key_first($matches) : '';
 }
 
 function requireEngineerAccess(bool $allowed): void {
