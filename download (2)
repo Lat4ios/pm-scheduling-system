@@ -1,5 +1,0 @@
-*.log
-*.zip
-.env
-.env.*
-!.env.example
