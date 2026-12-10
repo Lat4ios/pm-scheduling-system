@@ -1530,6 +1530,33 @@ function procedureFilePath(string $directory, string $file, string $category = '
     return is_link($legacyPath) ? '' : $legacyPath;
 }
 
+function storedProcedurePdfPath(string $directory, array $procedure): string {
+    $file = (string)($procedure['file'] ?? '');
+    if ($directory === '' || !preg_match('/^[a-f0-9]{32}\.pdf$/D', $file)) return '';
+    $location = $procedure['pdf_location'] ?? $procedure;
+    $path = procedureFilePath($directory, $file, (string)($location['category'] ?? ''),
+        (string)($location['machine'] ?? ''), (string)($location['model'] ?? ''));
+    if ($path !== '' && is_file($path) && is_readable($path)) return $path;
+
+    $root = realpath($directory);
+    if ($root === false) return '';
+    $legacyPath = $root . DIRECTORY_SEPARATOR . $file;
+    if (is_file($legacyPath) && !is_link($legacyPath) && is_readable($legacyPath)) return $legacyPath;
+
+    // Older revisions could change display fields without moving the PDF.
+    // Match the stored random filename only within the private procedure directory.
+    $patternRoot = addcslashes(str_replace('\\', '/', $root), '*?[]');
+    $matches = [];
+    foreach (glob($patternRoot . '/*/*/*/' . $file) ?: [] as $candidate) {
+        if (is_link($candidate) || !is_file($candidate) || !is_readable($candidate)) continue;
+        $resolved = realpath($candidate);
+        if ($resolved !== false && str_starts_with($resolved, $root . DIRECTORY_SEPARATOR)) {
+            $matches[$resolved] = true;
+        }
+    }
+    return count($matches) === 1 ? array_key_first($matches) : '';
+}
+
 function e(string $value): string { return htmlspecialchars($value, ENT_QUOTES, 'UTF-8'); }
 function weekDate(int $year, int $week): string {
     return (new DateTimeImmutable())->setISODate($year, $week)->format('M d');
@@ -1973,7 +2000,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     $id = (string)$_GET['procedure_pdf'];
     $procedure = $data['procedures'][$id] ?? null;
     if ($isEngineer) requireEngineerAccess(isset($engineerScope['procedures'][$id]));
-    $path = $procedure ? procedureFilePath(procedureDirectory(), $procedure['file'], (string)($procedure['category'] ?? ''), (string)($procedure['machine'] ?? ''), (string)($procedure['model'] ?? '')) : '';
+    $path = $procedure ? storedProcedurePdfPath(procedureDirectory(), $procedure) : '';
     $stream = $path !== '' ? @fopen($path, 'rb') : false;
     if (!$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
     $name = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', $procedure['title']), '-');
@@ -2142,6 +2169,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $id = $id !== '' ? $id : bin2hex(random_bytes(16));
             $record = ['title'=>$title, 'aux_id'=>$auxId, 'code'=>$machineCode] + $selection;
             $record += ['file'=>$file, 'edit_token'=>bin2hex(random_bytes(16)), 'updated_at'=>date('c')];
+            $record['pdf_location'] = $newPath !== ''
+                ? $selection
+                : ($existing['pdf_location'] ?? array_intersect_key($existing ?? [], $selection));
             $data['procedures'][$id] = $record;
             auditAction($data,$currentUser,$existing ? 'REVISE_PROCEDURE' : 'ADD_PROCEDURE',
                 $record['title'].' · '.$record['model'].' · '.$record['machine'].' · '.$record['category']);
@@ -2152,7 +2182,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw $exception;
             }
             if ($existing && $newPath !== '') {
-                $oldPath = procedureFilePath($directory, $existing['file'], (string)($existing['category'] ?? ''), (string)($existing['machine'] ?? ''), (string)($existing['model'] ?? ''));
+                $oldPath = storedProcedurePdfPath($directory, $existing);
                 if ($oldPath !== '') @unlink($oldPath);
             }
             setFlash($existing ? 'Procedure updated.' : 'Procedure enrolled.');
