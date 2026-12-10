@@ -1478,12 +1478,16 @@ function loadData(): array {
     return $data;
 }
 
+function isBesiProcedureModel(string $model): bool {
+    return normalizedMachineId($model) === 'ESEC2100HSI';
+}
+
 function procedureEquipmentOptions(array $data): array {
     $options = [];
     foreach ($data['aux_information'] ?? [] as $row) {
         $values = normalizeAuxInformationRow($row['values'] ?? []);
         if ($values[1] === '' || $values[4] === '' || $values[7] === '') continue;
-        $options[$row['id']] = ['machine'=>$values[1], 'category'=>$values[4], 'model'=>$values[7], 'code'=>$values[0]];
+        $options[$row['id']] = ['id'=>(string)$row['id'], 'machine'=>$values[1], 'category'=>$values[4], 'model'=>$values[7], 'code'=>$values[0], 'model_wide'=>isBesiProcedureModel($values[7])];
     }
     uasort($options, fn($a,$b) => strnatcasecmp($a['machine'].' '.$a['code'], $b['machine'].' '.$b['code']));
     return $options;
@@ -1637,6 +1641,7 @@ function engineerStationScope(array $data, array $stations): array {
     $stations = array_intersect(USER_STATIONS, array_filter($stations, 'is_string'));
     $scope = ['aux'=>[], 'codes'=>[], 'equipment'=>[], 'models'=>[], 'sharedModels'=>[], 'templates'=>[], 'procedures'=>[]];
     $blockedCodes = [];
+    $besiVisible = $besiOutsideScope = false;
     foreach ($data['aux_information'] as $row) {
         $values = normalizeAuxInformationRow($row['values'] ?? []);
         $code = normalizedMachineId($values[0]);
@@ -1653,6 +1658,10 @@ function engineerStationScope(array $data, array $stations): array {
         $allowed = in_array(strtoupper($values[5]), $stations, true)
             && ($code === '' || isset($scope['codes'][$code]));
         if ($allowed) $scope['aux'][(int)$row['id']] = $values;
+        if (isBesiProcedureModel($values[7])) {
+            if ($allowed) $besiVisible = true;
+            else $besiOutsideScope = true;
+        }
         if ($values[7] !== '') $scope[$allowed ? 'models' : 'sharedModels'][strtolower($values[7])] = true;
     }
     foreach ($data['equipment'] as $machine) {
@@ -1666,7 +1675,12 @@ function engineerStationScope(array $data, array $stations): array {
         $model = strtolower(trim($template['model_number']));
         if (isset($scope['models'][$model])) $scope['templates'][(int)$template['id']] = $model;
     }
+    $scope['can_edit_besi_procedure'] = $besiVisible && !$besiOutsideScope;
     foreach ($data['procedures'] ?? [] as $id => $procedure) {
+        if (isBesiProcedureModel((string)($procedure['model'] ?? ''))) {
+            if ($besiVisible) $scope['procedures'][$id] = true;
+            continue;
+        }
         $station = procedureAssignedStation($procedure, $data['aux_information']);
         if ($station !== '' && in_array($station, $stations, true)) {
             $scope['procedures'][$id] = true;
@@ -2171,6 +2185,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         foreach (['model', 'machine', 'category'] as $field) {
             $selection[$field] = (string)($_POST[$field] ?? '');
         }
+        $sharedModel = isBesiProcedureModel($selection['model']);
+        if ($isEngineer && ($sharedModel || isBesiProcedureModel((string)($existing['model'] ?? '')))) {
+            requireEngineerAccess($engineerScope['can_edit_besi_procedure']);
+        }
         $availableEquipment = procedureEquipmentOptions($data);
         if ($isEngineer) $availableEquipment = array_intersect_key($availableEquipment, $engineerScope['aux']);
         $matchingEquipment = array_filter($availableEquipment,
@@ -2181,6 +2199,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $priorAuxId = (int)($existing['aux_id'] ?? 0);
         $auxId = isset($matchingEquipment[$priorAuxId]) ? $priorAuxId
             : (count($matchingEquipment) === 1 ? array_key_first($matchingEquipment) : 0);
+        $requestedAuxId = $_POST['procedure_aux_id'] ?? null;
+        if ($requestedAuxId !== null) {
+            $auxId = is_string($requestedAuxId) && ctype_digit($requestedAuxId)
+                && isset($matchingEquipment[(int)$requestedAuxId]) ? (int)$requestedAuxId : 0;
+        }
+        if ($sharedModel) $auxId = 0;
         $machineCode = $matchingEquipment[$auxId]['code'] ?? '';
         $upload = $_FILES['procedure_pdf'] ?? [];
         $uploadError = $upload['error'] ?? UPLOAD_ERR_NO_FILE;
@@ -2192,8 +2216,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $error = 'The procedure has changed. Reopen it before editing.';
         } elseif ($title === '' || strlen($title) > 180) {
             $error = 'Enter a procedure title of up to 180 bytes.';
-        } elseif (!$matchingEquipment || ($isEngineer && !$auxId)) {
-            $error = 'Select a valid Model, Machine Name, and Category combination from Equipment / Aux Information.';
+        } elseif (!$matchingEquipment) {
+            $error = 'Select a valid Category, Machine Name, and Model from Equipment / Aux Information.';
+        } elseif (!$sharedModel && !$auxId) {
+            $error = 'Select the Machine ID for the chosen equipment before saving the procedure.';
         } elseif ($uploadError === UPLOAD_ERR_NO_FILE && !$existing) {
             $error = 'Choose a PDF file to enroll the procedure.';
         } elseif ($uploadError !== UPLOAD_ERR_NO_FILE) {
@@ -3401,6 +3427,13 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
      $code = (string)($item['code'] ?? '');
      $aux = $auxById[$item['aux_id'] ?? 0] ?? $auxByCode[normalizedMachineId($code)] ?? [];
      $item['code'] = $code !== '' ? $code : ($aux[0] ?? '');
+     $item['model_wide'] = isBesiProcedureModel((string)($item['model'] ?? ''));
+     $item['machine_codes'] = $item['model_wide']
+         ? array_values(array_filter(array_map(
+             fn($row) => isBesiProcedureModel($row[7]) ? $row[0] : '',
+             $auxById
+         )))
+         : [$item['code']];
  }
  unset($item);
  $procedureFilters = [
@@ -3411,22 +3444,32 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  $matchingProcedures = $procedures;
  $filterOptions = $selectedFilters = [];
  foreach ($procedureFilters as $field => $labels) {
-     $values = array_unique(array_filter(array_column($matchingProcedures, $field), fn($value) => $value !== ''));
+     $choices = $field === 'code'
+         ? array_merge([], ...array_column($matchingProcedures, 'machine_codes'))
+         : array_column($matchingProcedures, $field);
+     $values = array_unique(array_filter($choices, fn($value) => $value !== ''));
      natcasesort($values);
      $filterOptions[$field] = $values;
      $requested = $_GET[$field] ?? '';
      $selectedFilters[$field] = in_array($requested, $values, true) ? $requested : '';
      if ($selectedFilters[$field] !== '') {
-         $matchingProcedures = array_filter($matchingProcedures, fn($item) => ($item[$field] ?? '') === $selectedFilters[$field]);
+         $matchingProcedures = array_filter($matchingProcedures, fn($item) => $field === 'code'
+             ? in_array($selectedFilters[$field], $item['machine_codes'], true)
+             : ($item[$field] ?? '') === $selectedFilters[$field]);
      }
  }
  $procedureFilterQuery = http_build_query(array_filter($selectedFilters, fn($value) => $value !== ''));
  $procedureFilterSuffix = $procedureFilterQuery !== '' ? '&amp;'.e($procedureFilterQuery) : '';
  $selectedProcedure = is_string($_GET['procedure'] ?? null) ? $_GET['procedure'] : '';
  $procedure = $matchingProcedures[$selectedProcedure] ?? null;
- $editing = $canManageMachines && $procedure && ($_GET['edit'] ?? '') === '1';
+ $canEditProcedure = $canManageMachines && $procedure
+     && (!$isEngineer || !$procedure['model_wide'] || $engineerScope['can_edit_besi_procedure']);
+ $editing = $canEditProcedure && ($_GET['edit'] ?? '') === '1';
  $draft = $editing ? $procedure : [];
  $equipmentOptions = $canManageMachines ? procedureEquipmentOptions($data) : [];
+ if ($isEngineer && !$engineerScope['can_edit_besi_procedure']) {
+     $equipmentOptions = array_filter($equipmentOptions, fn($option) => !$option['model_wide']);
+ }
  $selectedEquipment = $equipmentOptions[(int)($draft['aux_id'] ?? 0)] ?? $draft;
  $procedureFields = ['category'=>'Category', 'machine'=>'Machine Name', 'model'=>'Model'];
 ?>
@@ -3460,12 +3503,14 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   <div><b>Model</b><br><?=e($procedure['model'])?></div>
   <div><b>Machine Name</b><br><?=e($procedure['machine'])?></div>
   <div><b>Category</b><br><?=e($procedure['category'])?></div>
-  <?php if (!empty($procedure['code'])): ?><div><b>Machine ID</b><br><?=e($procedure['code'])?></div><?php endif; ?>
+  <?php if ($procedure['model_wide']): ?>
+  <div><b>Applies to</b><br>All machine IDs with this model</div>
+  <?php elseif (!empty($procedure['code'])): ?><div><b>Machine ID</b><br><?=e($procedure['code'])?></div><?php endif; ?>
  </div>
  <div class="toolbar">
   <a class="btn" href="?procedure_pdf=<?=e($selectedProcedure)?>" target="_blank" rel="noopener">View Procedure</a>
   <a class="btn secondary" href="?procedure_pdf=<?=e($selectedProcedure)?>&amp;download=1">Download PDF</a>
-  <?php if ($canManageMachines): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?><?=$procedureFilterSuffix?>&amp;edit=1#procedureEditor">Edit</a><?php endif; ?>
+  <?php if ($canEditProcedure): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?><?=$procedureFilterSuffix?>&amp;edit=1#procedureEditor">Edit</a><?php endif; ?>
  </div>
  <?php endif; ?>
  <?php if ($canManageMachines): ?>
@@ -3491,6 +3536,14 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
     </select>
    </label>
    <?php endforeach; ?>
+   <label class="field">Machine ID
+    <select name="procedure_aux_id" data-procedure-machine-id required>
+     <option value="">Select Machine ID</option>
+     <?php foreach ($equipmentOptions as $option): ?>
+     <option value="<?=e($option['id'])?>" <?=$option['id']===(string)($draft['aux_id']??'')?'selected':''?>><?=e($option['code'] !== '' ? $option['code'] : 'Aux record #'.$option['id'])?></option>
+     <?php endforeach; ?>
+    </select>
+   </label>
    <?php if (!$equipmentOptions): ?><small class="full">Complete the machine name, model and category in Equipment / Aux Information first.</small><?php endif; ?>
    <label class="field full"><?=$editing ? 'Replacement PDF (optional)' : 'Procedure PDF'?>
     <input type="file" name="procedure_pdf" accept=".pdf,application/pdf" <?=$editing ? '' : 'required'?>>
@@ -3503,6 +3556,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
    (() => {
     const options = <?=json_encode(array_values($equipmentOptions), JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_INVALID_UTF8_SUBSTITUTE)?>;
     const [category, machine, model] = document.querySelectorAll('#procedureEditor [data-procedure-field]');
+    const machineId = document.querySelector('#procedureEditor [data-procedure-machine-id]');
     function setOptions(select, choices, enabled) {
      const selected = select.value;
      const placeholder = select.options[0];
@@ -3516,9 +3570,24 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
      setOptions(machine, categoryOptions.map(option => option.machine), category.value !== '');
      const machineOptions = categoryOptions.filter(option => option.machine === machine.value);
      setOptions(model, machineOptions.map(option => option.model), machine.value !== '');
+     const matchingMachines = machineOptions.filter(option => option.model === model.value);
+     const selectedId = machineId.value;
+     machineId.replaceChildren(machineId.options[0], ...matchingMachines.map(option =>
+      new Option(option.code || 'Aux record #'+option.id, option.id)
+     ));
+     const sharedModel = matchingMachines.some(option => option.model_wide);
+     machineId.disabled = model.value === '' || sharedModel;
+     machineId.options[0].textContent = sharedModel ? 'All machine IDs with this model' : 'Select Machine ID';
+     if (sharedModel) {
+      machineId.value = '';
+      return;
+     }
+     if (matchingMachines.some(option => option.id === selectedId)) machineId.value = selectedId;
+     else if (matchingMachines.length === 1) machineId.value = matchingMachines[0].id;
     }
     category.addEventListener('change', updateChoices);
     machine.addEventListener('change', updateChoices);
+    model.addEventListener('change', updateChoices);
     updateChoices();
    })();
   </script>
