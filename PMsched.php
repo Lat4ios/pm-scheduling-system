@@ -39,7 +39,7 @@ if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 const APP_YEAR = 2026;
-const USER_STATIONS = ['FOL', 'EOL', 'CDP', 'PLATING', 'TEST'];
+const USER_STATIONS = ['FOL', 'EOL', 'CDP', 'PLATING', 'TEST', 'FACILITY'];
 const PROCEDURE_MAX_BYTES = 10 * 1024 * 1024;
 const PM_CALENDAR_YEARS = [2026, 2027];
 const IMPORTED_CALENDAR_REVISION = 'dec-2026-and-2027-workbook-v1';
