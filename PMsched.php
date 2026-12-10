@@ -39,7 +39,6 @@ if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 const APP_YEAR = 2026;
-const USER_DESIGNATIONS = ['Technician', 'Operator', 'Engineer', 'Executive / Managers', 'QA', 'Administrator'];
 const USER_STATIONS = ['FOL', 'EOL', 'CDP', 'PLATING', 'TEST', 'FACILITY'];
 const PROCEDURE_MAX_BYTES = 10 * 1024 * 1024;
 const PM_CALENDAR_YEARS = [2026, 2027];
@@ -1494,6 +1493,80 @@ function procedureEquipmentOptions(array $data): array {
     return $options;
 }
 
+/** Cloudflare R2 storage for procedure PDFs (S3-compatible). */
+function procedureR2Configured(): bool {
+    foreach (['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET'] as $key) {
+        if (trim((string)getenv($key)) === '') return false;
+    }
+    return true;
+}
+
+function procedureR2Client(): ?\Aws\S3\S3Client {
+    if (!procedureR2Configured() || !class_exists(\Aws\S3\S3Client::class)) return null;
+    static $client = null;
+    if ($client === null) {
+        $account = trim((string)getenv('R2_ACCOUNT_ID'));
+        $client = new \Aws\S3\S3Client([
+            'version' => 'latest',
+            'region' => 'auto',
+            'endpoint' => 'https://' . $account . '.r2.cloudflarestorage.com',
+            'use_path_style_endpoint' => true,
+            'credentials' => [
+                'key' => (string)getenv('R2_ACCESS_KEY_ID'),
+                'secret' => (string)getenv('R2_SECRET_ACCESS_KEY'),
+            ],
+            'http' => ['connect_timeout' => 10, 'timeout' => 60],
+        ]);
+    }
+    return $client;
+}
+
+function procedureR2Key(string $file): string {
+    if (!preg_match('/^[a-f0-9]{32}\.pdf$/D', $file)) return '';
+    return 'pm-procedures/' . $file;
+}
+
+function uploadProcedurePdfToR2(string $temporaryPath, string $file): bool {
+    $client = procedureR2Client();
+    $key = procedureR2Key($file);
+    if (!$client || $key === '' || !is_file($temporaryPath)) return false;
+    try {
+        $client->putObject([
+            'Bucket' => (string)getenv('R2_BUCKET'),
+            'Key' => $key,
+            'SourceFile' => $temporaryPath,
+            'ContentType' => 'application/pdf',
+            'Metadata' => ['purpose' => 'pm-procedure'],
+        ]);
+        return true;
+    } catch (\Throwable $exception) {
+        error_log('Cloudflare R2 procedure upload failed: ' . $exception->getMessage());
+        return false;
+    }
+}
+
+function readProcedurePdfFromR2(string $key): ?string {
+    $client = procedureR2Client();
+    if (!$client || !preg_match('#^pm-procedures/[a-f0-9]{32}\.pdf$#D', $key)) return null;
+    try {
+        $result = $client->getObject(['Bucket' => (string)getenv('R2_BUCKET'), 'Key' => $key]);
+        return $result['Body']->getContents();
+    } catch (\Throwable $exception) {
+        error_log('Cloudflare R2 procedure read failed: ' . $exception->getMessage());
+        return null;
+    }
+}
+
+function deleteProcedurePdfFromR2(string $key): void {
+    $client = procedureR2Client();
+    if (!$client || !preg_match('#^pm-procedures/[a-f0-9]{32}\.pdf$#D', $key)) return;
+    try {
+        $client->deleteObject(['Bucket' => (string)getenv('R2_BUCKET'), 'Key' => $key]);
+    } catch (\Throwable $exception) {
+        error_log('Cloudflare R2 procedure delete failed: ' . $exception->getMessage());
+    }
+}
+
 function procedureDirectory(bool $create = false, ?string $location = null): string {
     $webRoot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
     if ($webRoot === false || $webRoot === '') return '';
@@ -2058,14 +2131,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['download_json'])) {
     exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['export_procedure_pdfs'])) {
+    if (!$currentUser || !$canManageMachines) { http_response_code(403); exit('Administrator access required.'); }
+    if (!class_exists(ZipArchive::class)) { http_response_code(500); exit('ZIP support is unavailable on this server.'); }
+    $temporaryZip = tempnam(sys_get_temp_dir(), 'pm-procedures-');
+    if ($temporaryZip === false) { http_response_code(500); exit('Could not prepare the PDF export.'); }
+    $zip = new ZipArchive();
+    if ($zip->open($temporaryZip, ZipArchive::OVERWRITE) !== true) { @unlink($temporaryZip); http_response_code(500); exit('Could not create the PDF export.'); }
+    $added = 0;
+    foreach (($data['procedures'] ?? []) as $procedureId => $procedure) {
+        $pdfBytes = null;
+        $storageKey = (string)($procedure['storage_key'] ?? '');
+        if ($storageKey !== '') $pdfBytes = readProcedurePdfFromR2($storageKey);
+        if ($pdfBytes === null) {
+            $localPath = findProcedureAttachment($procedure);
+            if ($localPath !== '') $pdfBytes = @file_get_contents($localPath);
+        }
+        if (!is_string($pdfBytes) || $pdfBytes === '') continue;
+        $baseName = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', (string)($procedure['title'] ?? 'Procedure')), '-');
+        if ($baseName === '') $baseName = 'Procedure';
+        $zipName = sprintf('%04d_%s.pdf', ++$added, substr($baseName, 0, 100));
+        $zip->addFromString($zipName, $pdfBytes);
+    }
+    $zip->close();
+    if ($added === 0) { @unlink($temporaryZip); http_response_code(404); exit('No procedure PDFs were found to export.'); }
+    $downloadName = 'PM_Procedure_PDFs_' . date('Ymd_His') . '.zip';
+    header('Content-Type: application/zip');
+    header('Content-Disposition: attachment; filename="' . $downloadName . '"');
+    header('Content-Length: ' . filesize($temporaryZip));
+    header('Cache-Control: private, no-store');
+    readfile($temporaryZip);
+    @unlink($temporaryZip);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     if (!$currentUser) { http_response_code(403); exit('Approved login required.'); }
     $id = (string)$_GET['procedure_pdf'];
     $procedure = $data['procedures'][$id] ?? null;
     if ($isEngineer) requireEngineerAccess(isset($engineerScope['procedures'][$id]));
-    $path = $procedure ? findProcedureAttachment($procedure) : '';
+    $remoteKey = (string)($procedure['storage_key'] ?? '');
+    $remotePdf = $remoteKey !== '' ? readProcedurePdfFromR2($remoteKey) : null;
+    $path = ($remoteKey === '' || $remotePdf === null) ? ($procedure ? findProcedureAttachment($procedure) : '') : '';
     $stream = $path !== '' ? @fopen($path, 'rb') : false;
-    if (!$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
+    if ($remotePdf === null && !$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
     $name = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', $procedure['title']), '-');
     $name = ($name !== '' ? substr($name, 0, 100) : 'Procedure').'.pdf';
     $disposition = ($_GET['download'] ?? '') === '1' ? 'attachment' : 'inline';
@@ -2075,8 +2184,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     header('Content-Disposition: '.$disposition.'; filename="'.$name.'"');
     if (isset($dataLock) && is_resource($dataLock)) { flock($dataLock, LOCK_UN); fclose($dataLock); }
     session_write_close();
-    fpassthru($stream);
-    fclose($stream);
+    if ($remotePdf !== null) {
+        header('Content-Length: ' . strlen($remotePdf));
+        echo $remotePdf;
+    } else {
+        fpassthru($stream);
+        fclose($stream);
+    }
     exit;
 }
 
@@ -2105,7 +2219,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stations = submittedUserStations();
         $name=trim((string)($_POST['full_name']??($_POST['name']??''))); $employeeNo=strtoupper(trim((string)($_POST['employee_no']??''))); $email=strtolower(trim((string)($_POST['email']??''))); $wantsNotifications=$email!=='' && isset($_POST['email_notifications']); $designation=(string)($_POST['designation']??''); $password=(string)($_POST['password']??''); $confirm=(string)($_POST['confirm_password']??'');
         $duplicate=false; foreach ($data['users'] as $user) if (strtoupper((string)$user['employee_no'])===$employeeNo) $duplicate=true;
-        if ($name==='' || $employeeNo==='' || !in_array($designation,USER_DESIGNATIONS,true)) setFlash('Complete the required enrollment information: Name, Employee No., Designation, and Password.');
+        if ($name==='' || $employeeNo==='' || !in_array($designation,['Technician','Operator','Engineer','QA','Administrator'],true)) setFlash('Complete the required enrollment information: Name, Employee No., Designation, and Password.');
         elseif (!$stations) setFlash('Select at least one valid station.');
         elseif ($email!=='' && !filter_var($email,FILTER_VALIDATE_EMAIL)) setFlash('Enter a valid email address or leave it blank and add it later from My Profile.');
         elseif ($duplicate) setFlash('That Employee No. is already registered.');
@@ -2212,6 +2326,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $file = $existing['file'] ?? '';
         $error = '';
         $newPath = '';
+        $newStorageKey = '';
         $directory = '';
         if ($id !== '' && (!$existing || ($existing['edit_token'] ?? '') !== ($_POST['edit_token'] ?? ''))) {
             $error = 'The procedure has changed. Reopen it before editing.';
@@ -2232,11 +2347,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 || file_get_contents($temp, false, null, 0, 5) !== '%PDF-') {
                 $error = 'Choose a valid PDF file. PHP Fileinfo must be enabled.';
             } else {
-                $directory = procedureDirectory(true);
                 $file = bin2hex(random_bytes(16)).'.pdf';
-                $newPath = procedureFilePath($directory, $file, $selection['category'], $selection['machine'], $selection['model'], true);
-                if ($newPath === '' || !move_uploaded_file($temp, $newPath)) {
-                    $error = 'Procedure storage is unavailable. Check the private folder and its write permissions.';
+                if (procedureR2Configured() && procedureR2Client() !== null) {
+                    if (!uploadProcedurePdfToR2($temp, $file)) {
+                        $error = 'Cloudflare R2 upload failed. Check the R2 credentials, bucket name, and bucket permissions.';
+                    } else {
+                        $newStorageKey = procedureR2Key($file);
+                    }
+                } else {
+                    $error = 'Cloudflare R2 is not configured. Add R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, and R2_BUCKET in Render Environment before uploading procedures.';
                 }
             }
         }
@@ -2244,21 +2363,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $id = $id !== '' ? $id : bin2hex(random_bytes(16));
             $record = ['title'=>$title, 'aux_id'=>$auxId, 'code'=>$machineCode] + $selection;
             $record += ['file'=>$file, 'edit_token'=>bin2hex(random_bytes(16)), 'updated_at'=>date('c')];
-            $record['pdf_location'] = $newPath !== ''
-                ? $selection
-                : ($existing['pdf_location'] ?? array_intersect_key($existing ?? [], $selection));
+            if ($newStorageKey !== '') {
+                $record['storage_key'] = $newStorageKey;
+                unset($record['pdf_location']);
+            } elseif (!empty($existing['storage_key'])) {
+                $record['storage_key'] = $existing['storage_key'];
+            } else {
+                $record['pdf_location'] = $existing['pdf_location'] ?? array_intersect_key($existing ?? [], $selection);
+            }
             $data['procedures'][$id] = $record;
             auditAction($data,$currentUser,$existing ? 'REVISE_PROCEDURE' : 'ADD_PROCEDURE',
                 $record['title'].' · '.$record['model'].' · '.$record['machine'].' · '.$record['category']);
             try {
                 saveData($data);
             } catch (RuntimeException $exception) {
+                if ($newStorageKey !== '') deleteProcedurePdfFromR2($newStorageKey);
                 if ($newPath !== '') @unlink($newPath);
                 throw $exception;
             }
-            if ($existing && $newPath !== '') {
-                $oldPath = storedProcedurePdfPath($directory, $existing);
-                if ($oldPath !== '') @unlink($oldPath);
+            if ($existing && $newStorageKey !== '') {
+                if (!empty($existing['storage_key'])) {
+                    deleteProcedurePdfFromR2((string)$existing['storage_key']);
+                } else {
+                    $oldPath = findProcedureAttachment($existing);
+                    if ($oldPath !== '') @unlink($oldPath);
+                }
             }
             setFlash($existing ? 'Procedure updated.' : 'Procedure enrolled.');
         } else {
@@ -3088,7 +3217,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </style></head><body>
 <?php if(!$currentUser):?>
 <main class="login-page"><section class="login-card"><div class="brand-lockup"><div class="brand-name">KAYNES<span>SEMICON</span></div></div><h1>🔐 Preventive Maintenance Electronic System</h1><?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?><form method="post"><input type="hidden" name="action" value="login"><label class="field">Employee No.<input name="employee_no" placeholder="Enter employee number" autocomplete="username" required autofocus></label><label class="field">Password<input type="password" name="password" placeholder="Enter password" autocomplete="current-password" required></label><button class="login-submit">Log In</button></form><div class="signup-area"><p>New personnel requiring access?</p><button type="button" onclick="openSignup()">Sign Up for Approval</button></div></section></main>
-<div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request will be sent to the Administrator for approval.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><?php foreach (USER_DESIGNATIONS as $option): ?><option value="<?=e($option)?>"><?=e($option)?></option><?php endforeach; ?></select></label><?php renderUserStationChoices(); ?><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
+<div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request will be sent to the Administrator for approval.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="QA">QA</option><option value="Administrator">Administrator</option></select></label><?php renderUserStationChoices(); ?><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
 <script>function openSignup(){const modal=document.getElementById('signupModal');modal.querySelectorAll('input[name="email"],input[name="photo"]').forEach(input=>input.required=false);modal.classList.add('show')}function closeModal(id){document.getElementById(id).classList.remove('show')}document.querySelectorAll('.modal').forEach(m=>m.addEventListener('click',e=>{if(e.target===m)m.classList.remove('show')}));</script>
 </body></html><?php exit; endif;?>
 <aside class="app-sidebar">
@@ -3515,6 +3644,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  </div>
  <?php endif; ?>
  <?php if ($canManageMachines): ?>
+ <div class="toolbar"><a class="btn secondary" href="?export_procedure_pdfs=1">Export All Procedure PDFs (ZIP)</a></div>
  <div id="procedureEditor">
   <h3><?=$editing ? 'Edit Procedure' : 'Enroll Procedure'?></h3>
   <form method="post" action="?view=procedure&amp;year=<?=$calendarYear?>" enctype="multipart/form-data" class="grid" style="max-width:800px">
@@ -3643,7 +3773,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php if($canManageMachines):?><div class="modal" id="checklistItemModal"><div class="modal-box" style="width:min(760px,96vw)"><h2 id="checklistItemTitle">Add Checklist Item</h2><p id="checklistModelLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="save_checklist_item"><input type="hidden" name="template_id" id="checklistTemplateId"><input type="hidden" name="item_id" id="checklistItemId" value="0"><label class="field full">Check Item<input name="check_item" id="checklistItemName" required></label><fieldset class="field full"><legend><b>Applicable Frequencies</b></legend><div class="frequency-choices"><?php foreach(['S'=>'Per shift','W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $frequency=>$label):?><label><input class="checklist-frequency" type="checkbox" name="frequencies[]" value="<?=$frequency?>"> <?=frequencyCode($frequency)?> – <?=$label?></label><?php endforeach;?></div></fieldset><button type="button" class="btn secondary" onclick="closeModal('checklistItemModal')">Cancel</button><button>Save Checklist Item</button></form></div></div><?php endif;?>
 <div class="modal" id="equipmentModal"><div class="modal-box"><h2 id="eqTitle">Add Equipment</h2><form method="post" class="grid"><input type="hidden" name="action" value="save_equipment"><input type="hidden" name="id" id="eqId" value="0"><label class="field full">Equipment Name<input name="name" id="eqName" required></label><label class="field full">Equipment ID<input name="code" id="eqCode" required <?=$isEngineer ? 'readonly' : ''?>></label><fieldset class="field full"><legend><b>Applicable PM Frequencies</b></legend><div class="frequency-choices"><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="W"> W – Weekly</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="M"> M – Monthly (every 4 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="Q"> Q – Quarterly (every 12 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="H"> H – Semi-annual (every 26 weeks)</label><label><input class="eq-frequency" type="checkbox" name="frequencies[]" value="A"> A – Annual (52-week slot)</label></div><small>Frequency codes follow the revised Excel calendar: W, M, Q, H and A. At overlaps, Annual takes priority over Semi-annual, Quarterly, Monthly and Weekly.</small></fieldset><label class="field">Enrollment / First Weekly PM Date<input type="date" name="enrollment_date" id="eqEnrollmentDate" value="<?=($calendarYear===$currentIsoYear?date('Y-m-d'):(new DateTimeImmutable())->setISODate($calendarYear,1)->format('Y-m-d'))?>" required></label><label class="field">Starting Work Week<select name="start_week" id="eqStartWeek" required><?php for($ww=1;$ww<=$weekCount;$ww++):?><option value="<?=$ww?>" <?=$ww===(int)date('W')?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?></option><?php endfor;?></select></label><div class="field full"><small>The date and work week stay aligned. W=1 week, M=4 weeks, Q=12 weeks, H=26 weeks, and A=52 weeks. Saturday is allowed; a Sunday due date advances to Saturday.</small></div><button type="button" class="btn secondary" onclick="closeModal('equipmentModal')">Cancel</button><button>Save and Generate Schedule</button></form></div></div>
 <div class="modal" id="loginModal"><div class="modal-box"><h2>User Login</h2><form method="post" class="grid"><input type="hidden" name="action" value="login"><label class="field full">Employee No.<input name="employee_no" autocomplete="username" required></label><label class="field full">Password<input type="password" name="password" autocomplete="current-password" required></label><button type="button" class="btn secondary" onclick="closeModal('loginModal')">Cancel</button><button>Log In</button></form></div></div>
-<div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request must be approved by the Administrator before login.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><?php foreach (USER_DESIGNATIONS as $option): ?><option value="<?=e($option)?>"><?=e($option)?></option><?php endforeach; ?></select></label><?php renderUserStationChoices(); ?><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
+<div class="modal" id="signupModal"><div class="modal-box"><h2>Personnel Enrollment</h2><p>Your request must be approved by the Administrator before login.</p><form method="post" enctype="multipart/form-data" class="grid"><input type="hidden" name="action" value="signup"><label class="field full">Name<input name="name" required></label><label class="field">Employee No.<input name="employee_no" required></label><label class="field">Email Address<input type="email" name="email" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" checked> Receive PM due email notifications</span></label><label class="field">Designation<select name="designation" required><option value="">Select designation</option><option value="Technician">Technician</option><option value="Operator">Operator</option><option value="Engineer">Engineer</option><option value="QA">QA</option><option value="Administrator">Administrator</option></select></label><?php renderUserStationChoices(); ?><label class="field full">Personnel Photo (JPG, PNG or WebP; maximum 2 MB)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><label class="field">Password<input type="password" name="password" minlength="8" autocomplete="new-password" required></label><label class="field">Confirm Password<input type="password" name="confirm_password" minlength="8" autocomplete="new-password" required></label><button type="button" class="btn secondary" onclick="closeModal('signupModal')">Cancel</button><button>Submit for Approval</button></form></div></div>
 <div class="modal" id="completeModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Completion Log Sheet</h2><p id="completionLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="complete_pm"><input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>"><input type="hidden" name="return_ww" value="<?=$selectedWeek?>"><input type="hidden" name="id" id="completeId"><input type="hidden" name="week" id="completeWeek"><input type="hidden" name="frequency" id="completeFrequency"><input type="hidden" name="equipment_code" id="completeCode"><input type="hidden" name="callback_key" id="completeCallbackKey" value=""><label class="field">PM Work Date<input type="date" name="completed_on" value="<?=date('Y-m-d')?>" required></label><label class="field">Recorded By<input value="<?=e($currentUser?$currentUser['name'].' ('.$currentUser['employee_no'].')':'Login required')?>" readonly></label><label class="field full">Reference Document #<input name="work_order" value="FF ASM 10" readonly></label><div class="field full" id="checklistSection" style="display:none"><h3 id="checklistTitle">PM Checklist</h3><small id="checklistLevelNote" hidden></small><div class="table-wrap" style="max-height:430px"><table class="due-table" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody id="checklistBody"></tbody></table></div><small>All displayed items are mandatory. An NG result requires remarks.</small></div><label class="field full">Overall Remarks<textarea name="remarks" rows="3"></textarea></label><button type="button" class="btn secondary" onclick="closeModal('completeModal')">Cancel</button><button>Submit PM Log Sheet</button></form></div></div>
 <div class="modal" id="callbackModal"><div class="modal-box" style="width:min(1050px,96vw);max-height:92vh;overflow:auto"><h2>PM Callback Checklist</h2><p id="callbackLabel"></p><form method="post" class="grid"><input type="hidden" name="action" value="callback_pm">
 <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">

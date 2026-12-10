@@ -1,4 +1,5 @@
 FROM php:8.4-apache
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 # Install cron, timezone data, and PHP extensions.
 RUN apt-get update \
@@ -31,6 +32,8 @@ RUN printf '%s\n' 'upload_max_filesize=12M' 'post_max_size=14M' > /usr/local/etc
 
 WORKDIR /var/www/html
 COPY PMsched.php /var/www/html/index.php
+COPY composer.json /var/www/html/composer.json
+RUN composer install --no-dev --prefer-dist --no-interaction --classmap-authoritative --working-dir=/var/www/html
 # Generate rewrite rules during the image build.
 RUN printf '%s\n' 'RewriteEngine On' 'RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]' 'RewriteRule ^api/machines/?$ index.php?api=machines [QSA,L]' 'RewriteRule ^api/machines/([^/]+)/?$ index.php?api=machine&machine_id=$1 [B,QSA,L]' > /var/www/html/.htaccess
 RUN mkdir -p /var/data
