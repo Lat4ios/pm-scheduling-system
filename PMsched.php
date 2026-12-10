@@ -1489,12 +1489,12 @@ function procedureEquipmentOptions(array $data): array {
     return $options;
 }
 
-function procedureDirectory(bool $create = false): string {
+function procedureDirectory(bool $create = false, ?string $location = null): string {
     $webRoot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
     if ($webRoot === false || $webRoot === '') return '';
     $configuredPath = getenv('PM_PROCEDURE_DIR');
     $dataRoot = trim((string)getenv('PM_DATA_DIR'));
-    $directory = $configuredPath ?: ($dataRoot !== '' ? rtrim($dataRoot,'/\\').DIRECTORY_SEPARATOR.'pm_procedures' : dirname($webRoot).DIRECTORY_SEPARATOR.'pm_procedures_'.substr(hash('sha256', __DIR__), 0, 12));
+    $directory = $location ?? ($configuredPath ?: ($dataRoot !== '' ? rtrim($dataRoot,'/\\').DIRECTORY_SEPARATOR.'pm_procedures' : dirname($webRoot).DIRECTORY_SEPARATOR.'pm_procedures_'.substr(hash('sha256', __DIR__), 0, 12)));
     if ($create && !is_dir($directory) && !@mkdir($directory, 0700, true)) return '';
     $resolved = realpath($directory);
     if ($resolved === false || !is_dir($resolved)) return '';
@@ -1561,6 +1561,28 @@ function storedProcedurePdfPath(string $directory, array $procedure): string {
         if ($resolved !== false && str_starts_with($resolved, $root . DIRECTORY_SEPARATOR)) {
             $matches[$resolved] = true;
         }
+    }
+    return count($matches) === 1 ? array_key_first($matches) : '';
+}
+
+function findProcedureAttachment(array $procedure): string {
+    $activeDirectory = procedureDirectory();
+    $path = storedProcedurePdfPath($activeDirectory, $procedure);
+    if ($path !== '') return $path;
+
+    $diskDirectory = (string)getenv('PM_PROCEDURE_DISK_DIR');
+    $webRoot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    $legacyDirectory = $webRoot !== false
+        ? dirname($webRoot).DIRECTORY_SEPARATOR.'pm_procedures_'.substr(hash('sha256', __DIR__), 0, 12)
+        : '';
+    $directories = array_unique([$diskDirectory, $legacyDirectory]);
+    $matches = [];
+    foreach ($directories as $directory) {
+        if ($directory === '') continue;
+        $resolved = procedureDirectory(false, $directory);
+        if ($resolved === '' || $resolved === $activeDirectory) continue;
+        $candidate = storedProcedurePdfPath($resolved, $procedure);
+        if ($candidate !== '') $matches[$candidate] = true;
     }
     return count($matches) === 1 ? array_key_first($matches) : '';
 }
@@ -2026,7 +2048,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     $id = (string)$_GET['procedure_pdf'];
     $procedure = $data['procedures'][$id] ?? null;
     if ($isEngineer) requireEngineerAccess(isset($engineerScope['procedures'][$id]));
-    $path = $procedure ? storedProcedurePdfPath(procedureDirectory(), $procedure) : '';
+    $path = $procedure ? findProcedureAttachment($procedure) : '';
     $stream = $path !== '' ? @fopen($path, 'rb') : false;
     if (!$stream) { http_response_code(404); exit('Procedure PDF could not be found.'); }
     $name = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', $procedure['title']), '-');

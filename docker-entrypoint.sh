@@ -11,6 +11,8 @@ mkdir -p "$DATA_DIR/pm_user_photos"
 # PM procedure PDFs live outside the web root on the persistent disk.
 mkdir -p "$DATA_DIR/pm_procedures"
 chmod 700 "$DATA_DIR/pm_procedures"
+export PM_PROCEDURE_DISK_DIR="$DATA_DIR/pm_procedures"
+export PM_PROCEDURE_DIR="${PM_PROCEDURE_DIR:-$PM_PROCEDURE_DISK_DIR}"
 
 # The application expects photos at /pm_user_photos, while the actual files
 # live on the persistent disk.
