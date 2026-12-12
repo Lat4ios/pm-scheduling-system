@@ -2878,8 +2878,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['save_qa_rules','save_procedure','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
-    $adminActions=['save_qa_rules','save_procedure','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email','send_test_email'];
+    $loginActions=['save_qa_rules','save_procedure','delete_procedure','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
+    $adminActions=['save_qa_rules','save_procedure','delete_procedure','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email','send_test_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
         setFlash('Please log in with an approved account to perform this transaction.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
@@ -2926,6 +2926,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (in_array($action, ['complete_pm', 'complete_callback', 'callback_pm'], true) && !$canSubmitPm) {
         http_response_code(403);
         exit('QA accounts can review submitted PMs and callbacks. Maintenance submits the work.');
+    }
+    if ($action === 'delete_procedure') {
+        if (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token'])) {
+            http_response_code(403);
+            exit('Reload the procedure form and try again.');
+        }
+        $id = is_string($_POST['procedure_id'] ?? null) ? $_POST['procedure_id'] : '';
+        $procedure = $data['procedures'][$id] ?? null;
+        if (!$procedure || ($procedure['edit_token'] ?? '') !== ($_POST['edit_token'] ?? null)) {
+            setFlash('The procedure was removed or revised. Review the current procedure list.');
+        } else {
+            unset($data['procedures'][$id]);
+            auditAction($data, $currentUser, 'DELETE_PROCEDURE', $procedure['title'].' · '.$procedure['model']);
+            saveData($data);
+            setFlash('Procedure deleted.');
+        }
+        header('Location: '.$_SERVER['PHP_SELF'].'?view=procedure&year='.$calendarYear, true, 303);
+        exit;
     }
     if ($action === 'save_procedure') {
         if (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token'])) {
@@ -4259,6 +4277,15 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   <a class="btn" href="?procedure_pdf=<?=e($selectedProcedure)?>" target="_blank" rel="noopener">View Procedure</a>
   <a class="btn secondary" href="?procedure_pdf=<?=e($selectedProcedure)?>&amp;download=1">Download PDF</a>
   <?php if ($canEditProcedure): ?><a class="btn secondary" href="?view=procedure&amp;year=<?=$calendarYear?>&amp;procedure=<?=e($selectedProcedure)?><?=$procedureFilterSuffix?>&amp;edit=1#procedureEditor">Edit</a><?php endif; ?>
+  <?php if ($isAdministrator): ?>
+  <form method="post" action="?view=procedure&amp;year=<?=$calendarYear?>" onsubmit="return confirm('Delete this procedure for all machine IDs with this model?')">
+   <input type="hidden" name="action" value="delete_procedure">
+   <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
+   <input type="hidden" name="procedure_id" value="<?=e($selectedProcedure)?>">
+   <input type="hidden" name="edit_token" value="<?=e($procedure['edit_token']??'')?>">
+   <button type="submit" class="btn danger">Delete</button>
+  </form>
+  <?php endif; ?>
  </div>
  <?php endif; ?>
  <?php if ($canManageMachines): ?>
