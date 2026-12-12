@@ -1660,6 +1660,140 @@ function importIntegratedLine2027(array &$data): void {
     saveData($data);
 }
 
+function importHellerPm2027(array &$data): void {
+    if (!empty($data['heller_pm_2027_imported'])) return;
+
+    $code = 'VRH-001';
+    $model = modelNumberForMachineId($data, $code) ?: '1912MK5-VR';
+    $sourceItems = [
+        ['Clean flux jars
+Remove the rear side panels after cooldown and isolation. Clean each cool-pipe flux collection jar at the rear of the bottom frame. Refit jars and check seating.', ['Q']], 
+        ['Clean cool-coil assembly
+After the COOLDOWN recipe and isolation, disconnect the quick connectors and clamps. Disconnect the thermostat if installed. Remove the coil, then brush-clean the coil and the inside of the outer pipe with approved solvent. Reconnect and check for leaks.', ['H']], 
+        ['Prepare water-filter replacement
+Identify supply and return valves, sensors and filter bracket. Follow the OEM cooldown and isolation requirements. Shut both water valves and lock them out using the fitted retaining plate.', ['H']], 
+        ['Remove and depressurize filter
+Access the rear filter assembly and remove it from its bracket. Use a bag or approved containment for residual water. After verifying isolation, relieve residual pressure using the red button before unscrewing the housing. Protect the tray leak sensor.', ['H']], 
+        ['Fit water filter
+Install the new cartridge, inspect the O-ring or gasket, and hand-tighten the housing without overtightening. Dry the tray. Refit the assembly and reopen water valves under the approved restoration procedure. Check for leaks.', ['H']], 
+        ['Clean oxygen sampling tube
+Disconnect the oxygen analyzer per the OEM procedure. Clean the sampling port and tube with a wire brush. Inspect the nitrogen filter and replace it if needed. Reconnect and verify sampling.', ['Q']], 
+        ['Expose vacuum-door flex hose
+After full isolation, remove the top roller-station bracket and mesh belt where the installed design requires them for access.', ['A']], 
+        ['Access vacuum-door flex hose
+Remove the roller assembly and main conveyor roller station as applicable. Support the door and follow the OEM procedure for safe door movement and actuator isolation.', ['A']], 
+        ['Service vacuum-door flex hose
+Place a water container below the door before disconnecting the hose. Inspect and replace the hose if needed. Reassemble the roller mechanism in reverse order and check for leaks and belt tracking after restoration.', ['A']], 
+        ['Inspect entrance and exit Hula Skirts
+Use the OEM hood-lift and isolation sequence. Inspect both skirts. Remove the mounting screws and replace damaged skirts, then refit hardware and close the oven safely.', ['Q']], 
+        ['Prepare to clean oven interior
+Use a vacuum, lint-free cleanroom cloths and approved cleaner. Complete cooldown and use the OEM hood-lift procedure. The source calls for all zone PVs below 95 °C or room temperature before raising the hood. Verify the safe-service conditions before contact.', ['Q']], 
+        ['Clean beneath the mesh belt
+From the oven center, carefully lift the isolated belt by hand. Vacuum debris and wipe lower zone grills and wear rods. Work toward the exit and then toward the entrance. Use the OEM access sequence for the vacuum-chamber bottom.', ['Q']], 
+        ['Wipe chamber surfaces
+With clean gloves, wipe in one direction and change soiled cloths promptly. Use Heller-approved solvent for flux deposits where permitted, such as VIGON RC303 or CYBERSOLV C8502/C8508. Keep liquid away from the catalyst if fitted.', ['Q']], 
+        ['Clean rails, grills and seals
+Wipe top and bottom end grills, rails and sidewalls. Clean mica and gasket surfaces without damaging them. Lower the mesh belt carefully and verify it is clear of zone barriers.', ['Q']], 
+        ['Lubricate chamber gear assemblies
+With the oven cooled and isolated, apply Heller grease 4100095 to the designated in-chamber mesh-belt gear assemblies. Use the OEM quantity and application points.', ['H']], 
+        ['Inspect door linkage and rollers
+Check entrance and exit linkage and graphite bushings for clearance and wear. Follow the OEM roller-removal procedure if service is needed and support moving assemblies before removing hardware.', ['H']], 
+        ['Service vacuum valve assembly
+After cooldown and isolation, remove the jacket heater and label connectors before disconnecting. Follow the OEM sequence to remove the butterfly valve and center ring. Inspect the center rings, gasket and flapper. Remove contamination with Heller-approved cleaner or replace worn parts. Reassemble and leak-check. Use the applicable OEM procedure for the isolation valve.', ['A']], 
+        ['Clean S3 and S7 sensors
+Clean the S3 and S7 sensors where fitted. Verify correct sensor response during the controlled functional test.', ['Q']], 
+        ['Clean in-chamber areas
+Follow the OEM isolation, support and access procedure to remove the vacuum-chamber lid. Clean accessible chamber surfaces and protect the IR panel. Restore the lid and check sealing.', ['A']], 
+        ['Inspect conveyor and hardware
+Inspect conveyor rails, chains, bearings, shafts, track alignment and width adjustment. Check fasteners, hinges, locks and rollers. Lubricate approved points and verify conveyor speed and tracking.', ['Q']], 
+        ['Inspect heating, blowers, cooling and exhaust
+Check heating zones, heater wiring and insulation. Inspect and clean blower wheels, housings, fans, heat exchangers, exhaust ducts and filters as applicable. Verify airflow, cooling performance and fume removal.', ['H']], 
+        ['Inspect vacuum, N₂ and pneumatics
+Check the vacuum pump, door seal, piping and cycle. Inspect N₂ lines and fittings for leaks and verify regulators and flowmeters against approved settings. Where equipped, inspect pneumatic lines, valves and cylinders, verify pressure and drain the air filter.', ['Q']], 
+        ['Inspect electrical, controls and safety
+With electrical energy isolated, inspect terminals, wiring, grounding, relays, contactors, breakers and power supplies. Check thermocouples, controllers and pressure/vacuum sensors using approved methods. Verify HMI, alarms, interlocks and emergency stops under the site test procedure.', ['Q']], 
+        ['Verify reflow process
+Restore covers and utilities, then run WAKEUP as applicable. Verify smooth belt movement and straight tracking. Confirm conveyor speed, vacuum-cycle performance and the approved thermal profile using a profiler such as KIC X5.', ['Q']], 
+    ];
+    $templateIndex = null;
+    foreach ($data['checklist_templates'] as $index => $template) {
+        if (strcasecmp(trim($template['model_number']), $model) === 0) {
+            $templateIndex = $index;
+            break;
+        }
+    }
+    if ($templateIndex === null) {
+        $data['checklist_templates'][] = ['id'=>$data['next_checklist_template_id']++, 'model_number'=>$model, 'items'=>[]];
+        $templateIndex = array_key_last($data['checklist_templates']);
+    }
+    $items =& $data['checklist_templates'][$templateIndex]['items'];
+    $existing = array_fill_keys(array_column($items, 'check_item'), true);
+    foreach ($sourceItems as [$item, $levels]) {
+        if (isset($existing[$item])) continue;
+        $items[] = ['id'=>$data['next_checklist_item_id']++, 'check_item'=>$item, 'frequencies'=>$levels];
+    }
+    unset($items);
+
+    $equipmentIndex = null;
+    $dailyLoad = [];
+    $year = 2027;
+    foreach ($data['equipment'] as $index => $machine) {
+        if (normalizedMachineId($machine['code']) === $code) $equipmentIndex = $index;
+        foreach ([APP_YEAR, $year] as $calendarYear) {
+            $plan = calendarEquipment($machine, $calendarYear);
+            for ($week = 1; $week <= calendarWeekCount($calendarYear); $week++) {
+                [$frequency, $date] = pmScheduleOccurrence($plan, $calendarYear, $week);
+                if ($frequency === '' || !str_starts_with($date, '2027-')) continue;
+                $date = advanceToPreviousScheduleDay(new DateTimeImmutable($date))->format('Y-m-d');
+                $dailyLoad[$date] = ($dailyLoad[$date] ?? 0) + 1;
+            }
+        }
+    }
+
+    $plan = $equipmentIndex === null ? [] : ($data['equipment'][$equipmentIndex]['calendar_by_year'][$year] ?? []);
+    if (!array_filter($plan['schedule'] ?? []) && !array_filter($plan['due_dates'] ?? [])) {
+        $weeks = calendarWeekCount($year);
+        $plan['schedule'] = $plan['due_dates'] = array_fill(0, $weeks, '');
+        foreach ([13=>'Q', 26=>'H', 39=>'Q', 52=>'A'] as $targetWeek => $frequency) {
+            $scheduled = false;
+            for ($week = $targetWeek; $week >= $targetWeek-2; $week--) {
+                $candidates = [];
+                for ($day = 1; $day <= 6; $day++) {
+                    $date = (new DateTimeImmutable())->setISODate($year, $week, $day)->format('Y-m-d');
+                    if (str_starts_with($date, '2027-') && ($dailyLoad[$date] ?? 0) < 3) {
+                        $candidates[$date] = $dailyLoad[$date] ?? 0;
+                    }
+                }
+                if (!$candidates) continue;
+                asort($candidates, SORT_NUMERIC);
+                $date = array_key_first($candidates);
+                $plan['schedule'][$week-1] = $frequency;
+                $plan['due_dates'][$week-1] = $date;
+                $dailyLoad[$date] = $candidates[$date] + 1;
+                $scheduled = true;
+                break;
+            }
+            if (!$scheduled) {
+                error_log('Heller 2027 PM import deferred: no date within the daily limit for WW'.$targetWeek);
+                return;
+            }
+        }
+        $plan['planned_frequency'] = 'Q';
+        $plan['planned_frequencies'] = ['Q', 'H', 'A'];
+        $plan['planned_due_date'] = current(array_filter($plan['due_dates']));
+        $plan['enrolled_on'] = $plan['planned_due_date'];
+        $plan['start_week'] = array_key_first(array_filter($plan['schedule'])) + 1;
+        if ($equipmentIndex === null) {
+            $data['equipment'][] = ['id'=>$data['next_id']++, 'name'=>'Heller 1912MK5-VR Vacuum Reflow Oven', 'code'=>$code, 'schedule'=>[], 'due_dates'=>[]];
+            $equipmentIndex = array_key_last($data['equipment']);
+        }
+        $data['equipment'][$equipmentIndex]['calendar_by_year'][$year] = $plan;
+    }
+
+    $data['heller_pm_2027_imported'] = true;
+    saveData($data);
+}
+
 function pmApiMachinePayload(array $data, int $year, string $today): array {
     $machines = [];
     $auxByMachineId = [];
@@ -2568,6 +2702,7 @@ importPmCalendar($data);
 importBesiPm2027($data);
 importBesiPm2027($data, true);
 importIntegratedLine2027($data);
+importHellerPm2027($data);
 
 // Scheduled and manual reminders use the same loaded calendar and completion records.
 if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
