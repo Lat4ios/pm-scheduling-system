@@ -1811,6 +1811,80 @@ Restore covers and utilities, then run WAKEUP as applicable. Verify smooth belt 
     saveData($data);
 }
 
+function importAdditionalMachines2027(array &$data): void {
+    if (!empty($data['plv002_wbk002_calendar_imported'])) return;
+    $year = 2027;
+    $weeks = calendarWeekCount($year);
+    $reference = importedPmCalendar()[$year];
+    $machines = [
+        'PLV-002'=>['PLV-001', 'Plasma Cleaner (Vision Semicon)', [4, 6, 5, 3, 1, 2]],
+        'WBK-002'=>['WBK-001', 'Copper Wirebonder (K&S PowerNexx)', [6, 3, 4, 5, 1, 2]],
+    ];
+    $firstDate = (new DateTimeImmutable())->setISODate($year, 1)->format('Y-m-d');
+    $lastDate = (new DateTimeImmutable())->setISODate($year, $weeks, 6)->format('Y-m-d');
+    $indexes = $dailyLoad = [];
+    foreach ($data['equipment'] as $index => $machine) {
+        $indexes[normalizedMachineId($machine['code'])] = $index;
+        foreach ([APP_YEAR, $year] as $calendarYear) {
+            $plan = calendarEquipment($machine, $calendarYear);
+            for ($week = 1; $week <= calendarWeekCount($calendarYear); $week++) {
+                [$frequency, $date] = pmScheduleOccurrence($plan, $calendarYear, $week);
+                if ($frequency === '' || $date === '') continue;
+                $date = advanceToPreviousScheduleDay(new DateTimeImmutable($date))->format('Y-m-d');
+                if ($date < $firstDate || $date > $lastDate) continue;
+                $dailyLoad[$date] = ($dailyLoad[$date] ?? 0) + 1;
+            }
+        }
+    }
+    $newPlans = [];
+    foreach ($machines as $code => [$referenceCode, $name, $dayOrder]) {
+        $index = $indexes[$code] ?? null;
+        $plan = $index === null ? [] : ($data['equipment'][$index]['calendar_by_year'][$year] ?? []);
+        if (array_filter($plan['schedule'] ?? []) || array_filter($plan['due_dates'] ?? [])) continue;
+        $plan['schedule'] = $plan['due_dates'] = array_fill(0, $weeks, '');
+        $referenceIndex = $indexes[$referenceCode] ?? null;
+        $currentReference = $referenceIndex === null ? null : calendarEquipment($data['equipment'][$referenceIndex], $year);
+        foreach ($reference[$referenceCode] as $week => [$referenceDate, $frequency]) {
+            if ($currentReference) {
+                [, $liveDate] = pmScheduleOccurrence($currentReference, $year, $week);
+                if ($liveDate !== '') $referenceDate = $liveDate;
+            }
+            $choices = [];
+            foreach ($dayOrder as $day) {
+                $date = (new DateTimeImmutable())->setISODate($year, $week, $day)->format('Y-m-d');
+                $load = $dailyLoad[$date] ?? 0;
+                if ($load >= 3) continue;
+                $choices[$date] = [!str_starts_with($date, '2027-'), $date === $referenceDate, $load];
+            }
+            if (!$choices) {
+                error_log('2027 PM import deferred: no daily capacity for '.$code.' WW'.$week);
+                return;
+            }
+            asort($choices);
+            $date = array_key_first($choices);
+            $dailyLoad[$date] = ($dailyLoad[$date] ?? 0) + 1;
+            $plan['schedule'][$week-1] = $frequency;
+            $plan['due_dates'][$week-1] = $date;
+        }
+        $plan['planned_frequencies'] = array_values(array_unique(array_filter($plan['schedule'])));
+        $plan['planned_frequency'] = 'W';
+        $plan['planned_due_date'] = $plan['due_dates'][0];
+        $plan['enrolled_on'] = $plan['planned_due_date'];
+        $plan['start_week'] = 1;
+        $newPlans[$code] = $plan;
+    }
+    foreach ($newPlans as $code => $plan) {
+        $index = $indexes[$code] ?? null;
+        if ($index === null) {
+            $data['equipment'][] = ['id'=>$data['next_id']++, 'name'=>$machines[$code][1], 'code'=>$code, 'schedule'=>[], 'due_dates'=>[]];
+            $index = array_key_last($data['equipment']);
+        }
+        $data['equipment'][$index]['calendar_by_year'][$year] = $plan;
+    }
+    $data['plv002_wbk002_calendar_imported'] = true;
+    saveData($data);
+}
+
 function pmApiMachinePayload(array $data, int $year, string $today): array {
     $machines = [];
     $auxByMachineId = [];
@@ -2770,6 +2844,7 @@ importBesiPm2027($data);
 importBesiPm2027($data, true);
 importIntegratedLine2027($data);
 importHellerPm2027($data);
+importAdditionalMachines2027($data);
 
 // Scheduled and manual reminders use the same loaded calendar and completion records.
 if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
