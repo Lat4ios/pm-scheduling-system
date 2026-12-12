@@ -1126,6 +1126,540 @@ function importBesiPm2027(array &$data, bool $includeQuarterly = false): void {
     saveData($data);
 }
 
+function integratedLineChecklists2027(): array {
+    return [
+        'DLT-001' => ['model'=>'DMM', 'name'=>'TOTA DBC Loader', 'items'=>[
+            ['DBC Loader magazine — Clean unloading/feeding area
+Remove dust, particles, debris, and foreign material from the unloading path, guides, supports, pushers/grippers, and accessible surfaces. Keep the path clear.', ['Q']],
+            ['DBC Loader magazine — Check material guides and supports
+Verify guides, stops, rails, supports, and contact surfaces are secure and correctly positioned. Check for damage, burrs, contamination, looseness, or misalignment.', ['Q']],
+            ['DBC Loader magazine — Check CDA pressure and leakage
+Verify CDA supply is within 60–80 PSI. Inspect tubing, fittings, cylinders, and valves for leakage, damage, or abnormal movement.', ['Q']],
+            ['DBC Loader magazine — Functional and safety check
+Run a controlled unload cycle. Verify sensors, material detection, actuator movement, start/stop, emergency stop, and interlocks. Confirm smooth operation without abnormal noise, jams, or alarms.', ['Q']],
+            ['DBC Loader magazine — Inspect electrical wiring and connections
+Apply LOTO. Inspect accessible terminals, connectors, wiring, grounding, and control components for looseness, heat marks, corrosion, or damage. Tighten to applicable specification.', ['Q']],
+            ['DBC Loader magazine — Inspect drive/actuator and mechanical components
+Check motors/actuators, shafts, bearings, slides, gears, belts/couplings if fitted, brackets, and fasteners for wear, looseness, abnormal vibration, or noise.', ['Q']],
+            ['DBC Loader magazine — Inspect unloading mechanism and alignment
+Check lift/transfer/unloading mechanism, guide rails, stops, supports, clamps, and adjustment points. Verify alignment and secure mounting; correct excessive play or interference.', ['Q']],
+            ['DBC Loader magazine — Inspect pusher/gripper/transfer components
+Check pushers, grippers, rollers, cylinders, linkages, and contact surfaces for wear, contamination, looseness, and smooth repeatable movement.', ['Q']],
+            ['DBC Loader magazine — Inspect pneumatic FRL/regulator and valves
+Check filter/regulator, solenoid valves, tubing, fittings, cylinders, and air leaks. Verify pressure remains within 60–80 PSI and correct defects.', ['Q']],
+            ['DBC Loader magazine — Inspect sensors and brackets
+Clean sensor faces and verify mounting/alignment. Check material presence/position sensors, limit/proximity/photo sensors, connectors, and brackets for looseness or damage.', ['Q']],
+            ['DBC Loader magazine — Check lubrication points
+Inspect manufacturer-specified lubrication points such as bearings, guides, slides, pivots, and moving mechanisms. Clean before lubrication and use only the specified lubricant.', ['Q']],
+            ['DBC Loader magazine — Full operational verification
+Run multiple normal cycles. Verify unloading/transfer accuracy, sensor response, pneumatic action, sequence, alarms, interlocks, and emergency stop. Record abnormalities.', ['Q']],
+            ['DBC Loader magazine — Comprehensive electrical inspection
+Perform LOTO. Inspect wiring, terminals, grounding, motor/actuator connections, protection devices, sensors, and control components. Qualified personnel should perform applicable electrical tests per site/OEM requirements.', ['A']],
+            ['DBC Loader magazine — Comprehensive mechanical and pneumatic inspection
+Inspect and, where necessary, replace worn guides, bearings, slides, pushers, grippers, cylinders, seals, tubing, fittings, fasteners, and drive components. Renew lubrication per OEM requirements and correct air leaks.', ['A']],
+            ['DBC Loader magazine — Safety and performance validation
+Verify emergency stop, guards/interlocks, sensors, material detection, unloading sequence, alarms, start/stop controls, and complete automatic/manual operation. Record findings and corrective actions.', ['A']],
+            ['DBC Loader — Clean DCB mounting/work area
+Remove dust, particles, debris, and foreign material from the mounting area, fixtures, guides, clamps, work surface, sensors, and accessible machine surfaces. Keep the work path clear.', ['Q']],
+            ['DBC Loader — Inspect mounting fixture and guides
+Check fixture, guide rails, stops, supports, clamps, and contact surfaces for looseness, damage, contamination, burrs, or misalignment. Confirm smooth movement.', ['Q']],
+            ['DBC Loader — Check CDA pressure and leakage
+Verify CDA supply is within 60–80 PSI. Inspect pneumatic tubing, fittings, cylinders, and valves for visible/audible leakage, damage, or abnormal movement.', ['Q']],
+            ['DBC Loader — Functional and safety check
+Run a controlled machine cycle. Verify material detection, sensor response, actuator/mounting sequence, start/stop, emergency stop, and interlocks. Confirm smooth operation without abnormal noise, jams, or alarms.', ['Q']],
+            ['DBC Loader — Inspect electrical wiring and connections
+Apply LOTO. Inspect accessible terminals, connectors, wiring, grounding, and control components for looseness, heat marks, corrosion, or damage. Tighten to applicable specification.', ['Q']],
+            ['DBC Loader — Inspect drive and actuator components
+Check motors/actuators, shafts, bearings, slides, gears, belts/couplings if fitted, brackets, and fasteners for wear, looseness, abnormal vibration, or noise.', ['Q']],
+            ['DBC Loader — Inspect mounting mechanism alignment
+Check mounting head/fixture, guide rails, stops, supports, clamps, and adjustment points. Verify alignment, secure mounting, and correct clearances; correct interference or excessive play.', ['Q']],
+            ['DBC Loader — Inspect clamps/grippers and transfer mechanism
+Check clamps, grippers, pushers, cylinders, linkages, rollers, and contact surfaces for wear, contamination, looseness, and smooth repeatable movement.', ['Q']],
+            ['DBC Loader — Inspect pneumatic FRL/regulator and valves
+Check filter/regulator, solenoid valves, tubing, fittings, cylinders, and air leaks. Verify pressure remains within 60–80 PSI and correct defects.', ['Q']],
+            ['DBC Loader — Inspect sensors and sensor brackets
+Clean sensor faces and verify mounting/alignment. Check presence/position, limit/proximity/photo sensors, connectors, and brackets for contamination, looseness, or damage.', ['Q']],
+            ['DBC Loader — Check lubrication points
+Inspect manufacturer-specified lubrication points such as bearings, slides, guides, pivots, and moving mechanisms. Clean before lubrication and use only the specified lubricant.', ['Q']],
+            ['DBC Loader — Full operational verification
+Run multiple normal machine cycles. Verify mounting accuracy/repeatability, sensor response, actuator sequence, pneumatic action, alarms, interlocks, and emergency stop. Record abnormalities.', ['Q']],
+            ['DBC Loader — Comprehensive electrical inspection
+Perform LOTO. Inspect wiring, terminals, grounding, actuator/motor connections, protection devices, sensors, and control components. Qualified personnel should perform applicable electrical tests per site/OEM requirements.', ['A']],
+            ['DBC Loader — Comprehensive mechanical and pneumatic inspection
+Inspect and, where necessary, replace worn guides, bearings, slides, clamps, grippers, cylinders, seals, tubing, fittings, fasteners, and drive components. Renew lubrication per OEM requirements and correct air leaks.', ['A']],
+            ['DBC Loader — Safety and performance validation
+Verify emergency stop, guards/interlocks, sensors, material detection, mounting sequence, alarms, start/stop controls, and complete automatic/manual operation. Record findings, corrective actions, and baseline condition.', ['A']],
+            ['DBC Loader — Clean machine exterior, work area and accessible surfaces; remove dust, debris and material residue.
+No excessive contamination; work area clear. Tool or method: Lint-free cloth / vacuum', ['Q']],
+            ['DBC Loader — Inspect visible cables, connectors, hoses and pneumatic fittings for damage, looseness or leakage.
+No cuts, exposed conductors, loose connectors or air leaks. Tool or method: Visual inspection / leak check', ['Q']],
+            ['DBC Loader — Inspect moving/guide mechanisms and fixture area; remove debris and check for abnormal looseness or noise.
+Movement is smooth; no abnormal play, noise or obstruction. Tool or method: Visual / manual check', ['Q']],
+            ['DBC Loader — Check emergency-stop buttons, door/guard interlocks and other accessible safety devices.
+Safety devices operate correctly; machine stops when required. Tool or method: Functional test', ['Q']],
+            ['DBC Loader — Check HMI/control panel for alarms, abnormal indicators and error history; record recurring alarms.
+No unresolved alarm; recurring faults escalated to maintenance/engineering. Tool or method: HMI inspection / maintenance log', ['Q']],
+            ['DBC Loader — Inspect and clean pneumatic FRL/regulator area; verify air pressure and drain moisture if applicable.
+Supply remains within machine requirement: 60–80 PSI; no excessive moisture/contamination. Tool or method: Pressure gauge / visual', ['Q']],
+            ['DBC Loader — Inspect pneumatic cylinders, valves, tubing and fittings for leakage, wear and secure mounting.
+No significant leakage; components securely mounted. Tool or method: Visual / leak check', ['Q']],
+            ['DBC Loader — Clean and inspect linear guides, slides, rails and moving mechanisms; lubricate only where specified by OEM.
+Smooth movement; lubricant present where required; no contamination buildup. Tool or method: Approved lubricant / cloth', ['Q']],
+            ['DBC Loader — Inspect fixture, clamps, tooling and mounting hardware; check alignment and fastener tightness.
+No looseness, damage or visible misalignment. Tool or method: Visual / torque tool as applicable', ['Q']],
+            ['DBC Loader — Inspect sensors, photoelectric/proximity devices and sensor brackets; clean sensing surfaces.
+Sensors clean, secure and consistently detect target. Tool or method: Lint-free cloth / functional test', ['Q']],
+            ['DBC Loader — Inspect electrical cabinet, terminal blocks, connectors, cooling/filter areas and visible wiring for heat, dust or looseness.
+No abnormal heat marks, dust accumulation, loose terminals or damaged wiring. Tool or method: Visual; qualified electrical inspection', ['Q']],
+            ['DBC Loader — Verify machine operating functions through a controlled dry cycle; observe motion, positioning and abnormal vibration/noise.
+Cycle completes normally; no abnormal vibration/noise or positioning issue. Tool or method: Test run / HMI', ['Q']],
+            ['DBC Loader — Review PM history and breakdown/alarm records; identify repeat failures and corrective actions.
+Recurring issues documented and corrective action assigned where needed. Tool or method: PM/breakdown records', ['Q']],
+            ['DBC Loader — Perform comprehensive mechanical inspection: guides, slides, drive/motion components, fixtures, fasteners and structural parts; check wear and alignment.
+No unacceptable wear, looseness, cracking or misalignment; replace worn parts as required. Tool or method: Visual, measurement tools, torque tools', ['A']],
+            ['DBC Loader — Perform comprehensive electrical and safety inspection: power connections, grounding, cabinet condition, E-stop/interlocks and machine safety functions.
+Connections and grounding satisfactory; safety functions verified; defects corrected before release. Tool or method: Qualified electrical test / functional test', ['A']],
+            ['DBC Loader — Perform complete machine functional validation after PM: pneumatic pressure, motion, sensors, HMI, alarms, safety devices and representative dry-run/production trial.
+Machine operates reliably and meets normal operating condition; PM record and open actions completed. Tool or method: Full functional test / checklist', ['A']],
+        ]],
+        'IDU-001' => ['model'=>'HSWF-REAR', 'name'=>'Universal IGBT Die Attach', 'items'=>[
+            ['PLV-001 — INDICATOR LIGHT Check the status of the indicator light of the machine if it is damaged and replace it in time.', ['Q']],
+            ['PLV-001 — INNER CHAMBER CLEANING Use standard PM program cleaning the inner chamber.', ['Q']],
+            ['PLV-001 — Ejector rod Check whether the ejector rod is deformed. If there is deformation ,it should be replaced in time.', ['Q']],
+            ['PLV-001 — CHAMBER LEAK  Confirm the exhaust if there is an oil leak,finding oil spill stopped and repaired in time.Loosen the relief screw,drain off the waste oil in the pump,then screw on and lock the screw(only for oil pump).', ['Q']],
+            ['PLV-001 — Feed belt Check the condition of the feed belt.(only for VSP-88D- Pro1)', ['Q']],
+            ['PLV-001 — GASKET Check seal tightness,replace if damaged or defective seal.', ['H']],
+            ['PLV-001 — VACUUM PUMP Drain the residual oil in the pump,inject new oil to the lower limit of the oil level,run the procedure to clean the impurities in the pump,repeat 2 or 3 times until the discharged oil color is normal color,and inject the oil to the oil mark two-thirds.', ['H']],
+            ['PLV-001 — FILTER CHECK Cheak if the filter at the inlet is contaminated and replace.', ['H']],
+            ['PLV-001 — Cavity orbit Check track wall condition(only for VSP-88D-Pro1) Track inner wall smoothing.', ['H']],
+            ['PLV-001 — Drive belt drive shaft\\ gear. Check the transmission shaft and gear condition.(only for VSP-88D-Pro1)transmission shaft and gear are not damaged.', ['H']],
+            ['PLV-001 — ESD Resistance Direction 1.Check that the resistance from rail to loader is less than 10 Ohm.(VSP-88H excepted)2.    Check that the resistance from rail to UNLOADER is less than 10 Ohm.(VSP-88H excepted)3.    Check the resistance between unloader and loader and should be less than 10 Ohm.(VSP-88H excepted)4. Check the resistance between ground and chamber door lock latch and should be less than 10 Ohm.', ['H']],
+            ['QES PWB2100V — Shutdown and safety: Isolate the machine
+Press EMO and OFF. Switch all circuit breakers OFF and disconnect main input power. Apply site lockout/tagout and verify isolation before hands-on work.', ['Q']],
+            ['QES PWB2100V — Shutdown and safety: Protect the interlocks
+Keep safety interlocks functional. Keep the laser enclosure closed on 3D-equipped machines. Do not force the elevator Z axis against its holding brake.', ['Q']],
+            ['QES PWB2100V — Shutdown and safety: Prepare the work area
+Keep tools and debris clear of the mechanisms. Keep guards in place for energized operational checks. Only qualified personnel may perform electrical checks.', ['Q']],
+            ['QES PWB2100V — Electrical: Inspect isolated electrical components
+Check terminal screws, connectors and cable lugs for looseness. Inspect cables for stress, damage or deterioration, and relay contacts for arcing or burn marks.', ['Q']],
+            ['QES PWB2100V — Electrical: Verify electrical protection
+Under the site electrical test procedure, measure incoming voltage at the isolator terminal with a voltmeter. Verify isolator operation, use the ELCB test button, and verify that the MCB can interrupt its circuit.', ['Q']],
+            ['QES PWB2100V — Electrical: Verify powered controls
+With the machine ready for a guarded test, use diagnostic mode to check each emergency stop and operator push button. Check that all ventilation fans operate.', ['Q']],
+            ['QES PWB2100V — General module checks: Before operation
+Check for damaged cables, loose or disconnected sensor connectors, and obstructions in the moving path.', ['Q']],
+            ['QES PWB2100V — General module checks: During operation
+Check for abnormal noise, vibration, loose cable connections and position drift. Observe moving mechanisms from outside the guards.', ['Q']],
+            ['QES PWB2100V — General module checks: After operation
+Check for excessive motor heating and visible damage to cables or mechanisms. Isolate the machine before handling components.', ['Q']],
+            ['QES PWB2100V — Dual XY stage: Clean the glass scale
+After servicing, dampen lens tissue, a soft cloth or a cotton swab with a nonabrasive alcohol-based cleaner. Wipe off fingerprints and dirt that could cause Error 54.', ['H']],
+            ['QES PWB2100V — Dual XY stage: Check stage screw torque
+Use a torque driver on the stage mounting screws. QES values are M3 at 2.0 N·m, M4 at 5.0 N·m and M5 at 12.0 N·m.', ['A']],
+            ['QES PWB2100V — Dual XY stage: Check stage movement
+During the guarded check, observe stage movement for abnormal noise, vibration or position drift.', ['Q']],
+            ['QES PWB2100V — Input/output elevator: Check actuator and ball-screw areas
+With the machine isolated, check the Y- and Z-axis actuator areas for visible damage or obstructions.', ['Q']],
+            ['QES PWB2100V — Input/output elevator: Check installed screws
+Check the installed elevator screws for looseness. Confirm the applicable QES torque before tightening.', ['A']],
+            ['QES PWB2100V — Input/output elevator: Check elevator travel
+Observe the elevator during guarded travel. Check for irregular motion, abnormal noise or position drift.', ['Q']],
+            ['QES PWB2100V — Dual stage loader: Check timing-belt tension
+Use a sonic belt tension meter. Position the sensor by the belt, deflect and release the belt, then read the tension. QES settings: width 6 mm/R, mass 2.4 g/mm, span 10 mm. Check against the QES tension value of 0.01 N.', ['H']],
+            ['QES PWB2100V — Dual stage loader: Check the linear guide
+With the machine isolated, check the loader guide and its moving path for visible damage or obstructions.', ['Q']],
+            ['QES PWB2100V — Pusher: Check timing-belt tension
+Use a sonic belt tension meter. Position the sensor by the belt, deflect and release the belt, then read the tension. QES settings: width 6 mm/R, mass 2.4 g/mm, span 7 mm. Check against the QES tension value of 0.05 N.', ['H']],
+            ['QES PWB2100V — Pusher: Check screw torque and finger alignment
+Check from above that the pusher finger is straight and parallel to the holder. If alignment is off, align the finger and recheck it after securing the screws. Use M3 at 2.0 N·m, M4 at 5.0 N·m and M5 at 12.0 N·m.', ['A']],
+            ['QES PWB2100V — Pusher: Check the linear guide
+With the machine isolated, check the pusher guide and travel path for visible damage or obstructions.', ['Q']],
+            ['QES PWB2100V — Auto conversion: Check timing-belt tension
+Use a sonic belt tension meter. Position the sensor by the belt, deflect and release the belt, then read the tension. QES settings: width 6 mm/R, mass 2.4 g/mm, span 5 mm. Check against the QES tension value of 0.3 N.', ['H']],
+            ['QES PWB2100V — Auto conversion: Check the linear guide and ball screw
+With the machine isolated, check the linear guide and ball-screw areas for visible damage or obstructions.', ['Q']],
+            ['QES PWB2100V — Input/output conveyor: Check timing-belt tension
+Use a sonic belt tension meter. Position the sensor by the belt, deflect and release the belt, then read the tension. QES settings: width 10 mm/R, mass 3.8 g/mm, span 10 mm. Check against the QES tension value of 0.57 N.', ['H']],
+            ['QES PWB2100V — Input/output conveyor: Check the drive and travel path
+With the machine isolated, check the ball spline, ball screw and angular-gear area for visible damage or obstructions.', ['Q']],
+            ['QES PWB2100V — Vision and lighting: Check timing-belt tension
+Use a sonic belt tension meter. Position the sensor by the belt, deflect and release the belt, then read the tension. QES settings: width 6 mm/R, mass 2.4 g/mm, span 5 mm. Check against the QES tension value of 0.2 N.', ['H']],
+            ['QES PWB2100V — Vision and lighting: Check the ball screw and linear guide
+With the machine isolated, check the ball-screw and linear-guide areas for visible damage or obstructions.', ['Q']],
+            ['QES PWB2100V — Vision and lighting: Check cables and motion
+Check camera and lighting module cables and sensor connections. During guarded travel, check for abnormal noise, vibration and position drift.', ['Q']],
+            ['QES PWB2100V — Return to service: Verify readiness and restore operation
+Remove tools and debris, reinstall covers and make sure everyone is clear. Initialize at slow speed and check movement. Restore the original speed after the machine operates normally.', ['Q']],
+            ['QES PWB2100V — Utilities (OEM)
+Check main incoming air gauge and puncher booster gauge against approved machine settings.', ['Q']],
+            ['QES PWB2100V — Dual XY stage (OEM)
+Lubricate the linear guide with the OEM-specified lubricant. Keep lubricant off the glass scale.', ['A']],
+            ['QES PWB2100V — Input/output elevator (OEM)
+Lubricate the cylinder shafts and Y/Z ball screws at the OEM service points.', ['A']],
+            ['QES PWB2100V — Dual stage loader (OEM)
+Lubricate the linear guide at the OEM service points.', ['A']],
+            ['QES PWB2100V — Pusher (OEM)
+Lubricate the linear guide and ball screw at the OEM service points.', ['A']],
+            ['QES PWB2100V — Auto conversion (OEM)
+Lubricate the linear guide and ball screw at the OEM service points.', ['A']],
+            ['QES PWB2100V — Input/output conveyor (OEM)
+Lubricate the ball spline, angular gear and ball screw at the OEM service points.', ['A']],
+            ['QES PWB2100V — Vision and lighting (OEM)
+Lubricate the linear guide and ball screw at the OEM service points.', ['A']],
+            ['IGBT Die Attach 1 — Inspect the nozzles
+Use Voyager Head/Changer Setup for safe access. Remove head and changer nozzles. Replace damaged or worn nozzles with identical parts. Check tips for paste buildup.', ['Q']],
+            ['IGBT Die Attach 1 — Clean the nozzles
+Use 10–20% UIC Nozzle Clean in DI water. Ultrasonically soak for 30–60 minutes at 30 °C. Rinse and dry. Use OEM cleaning wire on persistent deposits on steel or ceramic tips. Replace contaminated compliant tips as applicable. Refit and verify nozzle configuration.', ['Q']],
+            ['IGBT Die Attach 1 — Clean and oil splines
+Remove the head cover. Pull each spindle down and wipe the spline with a dry swab. Oil with UIC 40833836, leaving its bottom 25.4 mm dry. Cycle by hand five times and wipe excess.', ['Q']],
+            ['IGBT Die Attach 1 — Check head regulator
+Use the OEM 7-spindle head regulator check. Verify 70 psi. If adjustment is needed, follow the OEM controlled adjustment and recheck after cycling MAIN_VACUUM_CONTROL.', ['H']],
+            ['IGBT Die Attach 1 — Verify vacuum and part presence
+Use the OEM Discrete IO procedure to activate main vacuum and all spindles. Test each nozzle adapter with the kit gauge. Record readings below 18 inHg. Seal each nozzle for the Part_Presence check and confirm the input changes to green. Deactivate all spindle and main vacuum outputs.', ['H']],
+            ['IGBT Die Attach 1 — Clean the nozzle tray
+Remove obstructing feeders and access the tray using the OEM maintenance state. Remove tray screws. Brush and vacuum the tray and slide plate. Use an IPA-dampened foam swab for stubborn debris. Refit the tray and feeders and perform Voyager Nozzle Changer Setup.', ['Q', 'H']],
+            ['IGBT Die Attach 1 — Remove the head
+Power down and lock out the platform. Use a grounded ESD wrist strap. Support the head, disconnect the pneumatic line and harnesses, and disconnect CAGE MOTOR last. Remove lower bolts and loosen upper bolts before lifting the head clear.', ['A']],
+            ['IGBT Die Attach 1 — Vacuum belts and clutches
+Vacuum accumulated dust at the belts, clutches and spindle drive belts. Use a small brush to move trapped dust toward the vacuum hose.', ['A']],
+            ['IGBT Die Attach 1 — Inspect slides and oil plate
+Inspect the bottoms of the linear slides and the oil plate. Absorb excess oil with a lint-free cloth to prevent drips onto product.', ['A']],
+            ['IGBT Die Attach 1 — Inspect all belts
+Check the Z-motor, theta motor, stop bracket, spindle drive, Z-stop brake and shaft sync belts for fraying, missing teeth, tears or missing pieces. Replace damaged belts using the applicable OEM procedure.', ['A']],
+            ['IGBT Die Attach 1 — Z-motor belt
+Loosen the Z-motor adjustment-plate screw one-half turn to allow the spring to tension the belt. Retighten the screw.', ['A']],
+            ['IGBT Die Attach 1 — Theta motor belt
+Loosen the three eccentric screws. Set the theta tension tool on the timing pulley and align the plunger mark to the plate edge. Hold the tension and tighten the eccentric screws.', ['A']],
+            ['IGBT Die Attach 1 — Stop bracket belts
+Loosen both pivot-arm screws one-half turn before tightening either. Let the springs set belt tension, then tighten both screws.', ['A']],
+            ['IGBT Die Attach 1 — Spindle drive belts
+Remove the oil plate and loosen the Z-pulley bracket screws. Fit the OEM-calibrated tensioner, engage the arm in the bracket notches and turn the knob until the indicators align. Tighten and repeat for each spindle. Perform spindle-height calibration.', ['A']],
+            ['IGBT Die Attach 1 — Z-stop brake and shaft sync belts
+For the Z-stop brake belt, loosen the tensioner screw one-half turn and retighten after spring tensioning. For the shaft sync belt, access the drive tightener through the clutch housing, loosen one-half turn, then retighten.', ['A']],
+            ['IGBT Die Attach 1 — Reinstall the head
+Seat the head on the upper mounting bolts, install lower bolts and tighten all mounting bolts. Reconnect the pneumatic line and connect CAGE MOTOR before the other cables. Run applicable Voyager calibrations and verify spindle vacuum.', ['A']],
+            ['IGBT Die Attach 1 — Clean and grease Y-rail slides
+With servo motion disabled as specified by the OEM, move beams by hand to expose both ends. Wipe the rails and complete a grease exchange through the fittings with Isoflex Topas NCA 52. Distribute the grease and wipe away excess.', ['H']],
+            ['IGBT Die Attach 1 — Clean and grease X-rail slides
+With servo motion disabled as specified by the OEM, move the carriage by hand to expose both ends. Wipe upper and lower rails. Grease the left and right slide fittings with Isoflex Topas NCA 52. Distribute and remove excess.', ['H']],
+            ['IGBT Die Attach 1 — Clean and oil the X/Y stators
+Power down and lock out. Expose the stators as specified by the OEM. Wipe with IPA and a lint-free cloth, then apply a thin coat of Mobil Velocite #10 5W oil. Avoid sharp edges and keep oil off the scales.', ['H']],
+            ['IGBT Die Attach 1 — Clean the linear X/Y scales
+Move the beam or carriage by hand as specified by the OEM to expose all scale surfaces. Wipe with IPA on a clean lint-free cloth. Remove residue with a dry lint-free cloth. Check all applicable beams.', ['H']],
+            ['IGBT Die Attach 1 — Clean the hex drive shaft
+Press emergency stop and lock out the main air supply. Wipe the shaft with IPA on a clean cloth, then apply a thin coat of Klüber GLY2100 oil. Repeat for all installed modules.', ['H']],
+            ['IGBT Die Attach 1 — Clean and oil clevis pins
+With the air supply isolated, lift the clamp blade by hand to expose the cylinder shaft. Wipe the shaft, oil both pivots with GLY2100 and cycle the blade by hand. Repeat on the rear and other installed modules.', ['A']],
+            ['IGBT Die Attach 1 — Clean the camera lens cover
+Gently clean the lens cover with approved optical cleaning solution and lens tissue. Protect the anti-reflective coating.', ['Q']],
+            ['IGBT Die Attach 1 — Clean cover air filters
+Palm down the machine. Remove the lower corner covers and slide out the filters. Wash in warm soapy water, dry completely and reinstall in their original positions.', ['H']],
+            ['IGBT Die Attach 1 — Clean and test ESD covers
+If cover cleaning, cover service or ESD verification is required, apply the OEM as-required procedure. Wash with the OEM-approved mild cleaner, rinse and dry. Measure inside and outside cover surfaces at the corners and center. Surface resistance must be below 10⁹ Ω. Check chassis ground paths. Ground-path resistance must not exceed the surface resistance.', ['Q']],
+            ['IGBT Die Attach 1 — Test access-cover gas cylinders
+With the machine idle and emergency stop pressed, open each access cover to the OEM test position. Verify it stays open or rises fully. A cover that closes without being pushed indicates worn gas cylinders.', ['Q']],
+            ['IGBT Die Attach 1 — Verify interlocks
+Use the guarded OEM interlock test. Verify Idle with covers closed. Open each access cover in turn and confirm the interlock-violation indication or the prompt to close the doors and press Start.', ['Q']],
+            ['IGBT Die Attach 1 — Restore covers and feeders
+Remove all tools and cleaning materials. Reinstall feeders, close safety gate fingers over empty slots and close access covers. Restore utilities under the site procedure.', ['Q', 'H', 'A']],
+            ['IGBT Die Attach 1 — Verify and release
+Perform affected OEM calibrations and approved functional checks. Verify normal machine operation and record findings before release.', ['Q', 'H', 'A']],
+            ['IGBT Die Attach 1 — Pneumatic panel filters
+Clean and drain the pneumatic panel filters under the applicable OEM procedure.', ['H']],
+            ['IGBT Die Attach 1 — Pneumatic main pressure
+Check or adjust the main pressure to the installed-machine specification.', ['H']],
+            ['IGBT Die Attach 1 — AC chassis safety circuit
+Run the OEM AC chassis safety-circuit test.', ['A']],
+            ['IGBT Die Attach 1 — RAID operation
+Where RAID is installed, verify its status using the OEM Common Computer Assembly procedure.', ['Q']],
+            ['IGBT Die Attach feeder — Clean lead-frame feeding area
+Remove dust, metal particles, debris, and foreign material from the feeder path, guides, supports, pushers, grippers, and accessible surfaces. Keep the feed path clear.', ['Q']],
+            ['IGBT Die Attach feeder — Check lead-frame guides and support
+Verify guides, stops, rails, and supports are secure and correctly positioned. Check for burrs, damage, contamination, looseness, or misalignment that could affect feeding.', ['Q']],
+            ['IGBT Die Attach feeder — Check pneumatic pressure and leakage
+Verify CDA supply is within 60–80 PSI. Inspect tubing, fittings, cylinders, and valves for leakage, damage, or abnormal movement.', ['Q']],
+            ['IGBT Die Attach feeder — Functional and safety check
+Run a controlled feeding cycle. Verify lead-frame detection, sensors, feeder movement, start/stop, emergency stop, and interlocks. Confirm smooth feeding without abnormal noise, vibration, jams, or alarms.', ['Q']],
+            ['IGBT Die Attach feeder — Inspect electrical wiring and connections
+Apply LOTO. Inspect accessible terminals, connectors, wiring, grounding, and control components for looseness, heat marks, corrosion, or damage. Tighten to applicable specification.', ['Q']],
+            ['IGBT Die Attach feeder — Inspect feeder drive and mechanical components
+Check motors/actuators, shafts, bearings, slides, gears, belts/couplings if fitted, brackets, and fasteners for looseness, wear, abnormal vibration, or noise.', ['Q']],
+            ['IGBT Die Attach feeder — Inspect lead-frame guides and alignment
+Check guide rails, stops, supports, clamps, feeder track, and adjustment points. Verify correct alignment and secure mounting; correct excessive play or interference.', ['Q']],
+            ['IGBT Die Attach feeder — Inspect pusher/gripper/transfer mechanism
+Check pushers, grippers, cylinders, linkages, rollers, and contact surfaces for wear, contamination, looseness, and smooth repeatable movement.', ['Q']],
+            ['IGBT Die Attach feeder — Inspect pneumatic FRL/regulator and valves
+Check filter/regulator, solenoid valves, tubing, fittings, cylinders, and air leaks. Verify pressure remains within 60–80 PSI and correct defects.', ['Q']],
+            ['IGBT Die Attach feeder — Inspect sensors and sensor brackets
+Clean sensor faces and verify correct mounting/alignment. Check lead-frame presence/position sensors, connectors, and brackets for looseness, contamination, or damage.', ['Q']],
+            ['IGBT Die Attach feeder — Check lubrication points
+Inspect manufacturer-specified lubrication points such as bearings, guides, slides, pivots, and feeder mechanisms. Clean before lubrication and use only the specified lubricant.', ['Q']],
+            ['IGBT Die Attach feeder — Full operational verification
+Run multiple normal feeding cycles. Verify lead-frame feeding accuracy, sensor response, pneumatic action, transfer sequence, alarms, interlocks, and emergency stop. Record abnormalities.', ['Q']],
+            ['IGBT Die Attach feeder — Comprehensive electrical inspection
+Perform LOTO. Inspect wiring, terminals, grounding, motor/actuator connections, protection devices, sensors, and control components. Qualified personnel should perform applicable electrical tests according to site/OEM requirements.', ['A']],
+            ['IGBT Die Attach feeder — Comprehensive mechanical and pneumatic inspection
+Inspect and, where necessary, replace worn guides, bearings, slides, pushers, grippers, cylinders, seals, tubing, fittings, fasteners, and drive components. Renew lubrication per OEM requirements and correct air leaks.', ['A']],
+            ['IGBT Die Attach feeder — Safety and performance validation
+Verify emergency stop, guards/interlocks, sensors, lead-frame detection, feeding sequence, alarms, start/stop controls, and complete automatic/manual operation. Record findings, corrective actions, and baseline condition.', ['A']],
+            ['IGBT Die Attach mounter — Clean magazine and feeding area
+Remove dust, board/panel debris, and foreign material from magazine slots, guides, feeder path, pushers, grippers, and accessible surfaces. Keep the feeding path clear.', ['Q']],
+            ['IGBT Die Attach mounter — Check magazine loading and guides
+Verify magazines are seated correctly and guide rails/stops are secure. Check for obstruction, damage, looseness, or misalignment that may cause feeding jams.', ['Q']],
+            ['IGBT Die Attach mounter — Check pneumatic pressure and leakage
+Verify CDA supply is within 60–80 PSI. Inspect tubing, fittings, cylinders, and valves for leakage, damage, or abnormal movement.', ['Q']],
+            ['IGBT Die Attach mounter — Functional and safety check
+Run a controlled feeding cycle. Verify magazine detection, sensors, feeder movement, start/stop, emergency stop, and interlocks. Confirm smooth operation without abnormal noise or alarms.', ['Q']],
+            ['IGBT Die Attach mounter — Inspect electrical wiring and connections
+Apply LOTO. Inspect accessible terminals, connectors, wiring, grounding, and control components for looseness, heat marks, corrosion, or damage. Tighten to applicable specification.', ['Q']],
+            ['IGBT Die Attach mounter — Inspect feeder drive and mechanical components
+Check motors/actuators, shafts, bearings, gears, belts/couplings if fitted, brackets, fasteners, and moving mechanisms for looseness, wear, abnormal vibration, or noise.', ['Q']],
+            ['IGBT Die Attach mounter — Inspect magazine guides and support mechanism
+Check guide rails, magazine supports, stops, clamps, lift/elevator mechanism, and adjustment points. Verify alignment and secure mounting; correct any interference or excessive play.', ['Q']],
+            ['IGBT Die Attach mounter — Inspect pusher/gripper/feeding mechanism
+Check pushers, grippers, cylinders, linkages, rollers, and contact surfaces for wear, contamination, looseness, and smooth movement.', ['Q']],
+            ['IGBT Die Attach mounter — Inspect pneumatic FRL/regulator and valves
+Check filter/regulator, solenoid valves, tubing, fittings, cylinders, and air leaks. Verify pressure remains within 60–80 PSI and correct defects.', ['Q']],
+            ['IGBT Die Attach mounter — Inspect sensors and sensor brackets
+Clean sensor faces and verify correct mounting/alignment. Check magazine presence, position, limit/proximity/photo sensors, connectors, and brackets for looseness or damage.', ['Q']],
+            ['IGBT Die Attach mounter — Check lubrication points
+Inspect manufacturer-specified lubrication points such as bearings, guides, slides, pivots, and elevator mechanisms. Clean before lubrication and use only the specified lubricant.', ['Q']],
+            ['IGBT Die Attach mounter — Full operational verification
+Run multiple normal magazine feeding cycles. Verify feeding accuracy, magazine movement, sensor response, pneumatic action, alarms, interlocks, and emergency stop. Record abnormalities.', ['Q']],
+            ['IGBT Die Attach mounter — Comprehensive electrical inspection
+Perform LOTO. Inspect wiring, terminals, grounding, motor/actuator connections, protection devices, sensors, and control components. Qualified personnel should perform applicable electrical tests according to site/OEM requirements.', ['A']],
+            ['IGBT Die Attach mounter — Comprehensive mechanical and pneumatic inspection
+Inspect and, where necessary, replace worn bearings, guides, pushers, grippers, cylinders, seals, tubing, fittings, fasteners, and drive components. Renew lubrication according to OEM requirements and correct air leaks.', ['A']],
+            ['IGBT Die Attach mounter — Safety and performance validation
+Verify emergency stop, guards/interlocks, sensors, magazine detection, feeding sequence, alarms, start/stop controls, and complete automatic/manual operation. Record findings, corrective actions, and baseline condition.', ['A']],
+            ['IGBT Die Attach cover — Clean magazine/feeding area and machine surfaces
+Remove dust, paper/cover debris, and foreign material from the magazine stack area, feeder path, guides, grippers, and accessible machine surfaces. Keep the feeding path clear.', ['Q']],
+            ['IGBT Die Attach cover — Check magazine stack, guides, and feeding path
+Verify magazines/stacks are properly positioned and guides/stops are secure. Check for obstruction, misalignment, or excessive wear that may cause feeding jams.', ['Q']],
+            ['IGBT Die Attach cover — Check pneumatic pressure and leakage
+Verify CDA supply is within 60–80 PSI. Inspect tubing, fittings, cylinders, and valves for leakage, damage, or abnormal movement.', ['Q']],
+            ['IGBT Die Attach cover — Functional and safety check
+Run a controlled feeding cycle. Verify sensors, magazine detection, feeder movement, start/stop, emergency stop, and interlocks. Confirm smooth operation without abnormal noise or alarms.', ['Q']],
+            ['IGBT Die Attach cover — Inspect electrical wiring and connections
+Apply LOTO. Inspect accessible terminals, connectors, wiring, grounding, and control components for looseness, heat marks, corrosion, or damage. Tighten to applicable specification.', ['Q']],
+            ['IGBT Die Attach cover — Inspect feeder drive and mechanical components
+Check motors/actuators, shafts, bearings, pulleys/gears, brackets, fasteners, and moving mechanisms for looseness, wear, abnormal vibration, or noise.', ['Q']],
+            ['IGBT Die Attach cover — Inspect magazine guides, stops, and alignment
+Check guide rails, magazine supports, stops, clamps, and adjustment points. Verify correct alignment and secure mounting; adjust as necessary to prevent jams.', ['Q']],
+            ['IGBT Die Attach cover — Inspect feeder/gripper mechanism
+Check grippers, vacuum or mechanical pick-up components (if fitted), cylinders, linkages, and contact surfaces for wear, contamination, and smooth movement.', ['Q']],
+            ['IGBT Die Attach cover — Inspect pneumatic FRL/regulator and valves
+Check regulator/filter, solenoid valves, tubing, fittings, cylinders, and air leaks. Verify pressure remains within 60–80 PSI and correct defects.', ['Q']],
+            ['IGBT Die Attach cover — Inspect sensors and sensor brackets
+Clean sensor faces and verify correct mounting/alignment. Check magazine detection, position sensors, connectors, and brackets for looseness or damage.', ['Q']],
+            ['IGBT Die Attach cover — Check lubrication points
+Inspect manufacturer-specified lubrication points such as bearings, guides, slides, and mechanical pivots. Clean before lubrication and use only the specified lubricant; avoid over-lubrication.', ['Q']],
+            ['IGBT Die Attach cover — Full operational verification
+Run multiple normal feeding cycles and verify feeding accuracy, magazine handling, sensor response, pneumatic action, alarms, interlocks, and emergency stop. Record any abnormality.', ['Q']],
+            ['IGBT Die Attach cover — Comprehensive electrical inspection
+Perform LOTO. Inspect electrical wiring, terminals, grounding, motor/actuator connections, protection devices, sensors, and control components. Qualified personnel should perform applicable electrical tests according to site/OEM requirements.', ['A']],
+            ['IGBT Die Attach cover — Comprehensive mechanical and pneumatic inspection
+Inspect and, where necessary, replace worn bearings, guides, feeder components, grippers, cylinders, seals, tubing, fittings, and fasteners. Renew lubrication according to OEM requirements and correct air leaks.', ['A']],
+            ['IGBT Die Attach cover — Safety and performance validation
+Verify emergency stop, guards/interlocks, sensors, magazine detection, feeding sequence, alarms, start/stop controls, and complete automatic/manual operation. Record findings, corrective actions, and baseline condition.', ['A']],
+            ['IGBT Die Attach output — Clean machine exterior, work area, and accessible surfaces
+Remove dust, debris, product residue, and loose particles. Keep sensor/transfer areas clean and unobstructed.', ['Q']],
+            ['IGBT Die Attach output — Check pneumatic pressure and air condition
+Verify CDA supply is within 60–80 PSI. Check tubing/fittings for leakage, kinks, or damage. Drain moisture from the filter/regulator if fitted.', ['Q']],
+            ['IGBT Die Attach output — Inspect sensors and switches
+Check photoelectric/proximity sensors for contamination, loose mounting, or damage. Verify sensor indicators and detection are normal.', ['Q']],
+            ['IGBT Die Attach output — Inspect moving parts, belts/linear mechanisms, and grippers
+Check for abnormal noise, vibration, looseness, binding, or visible wear. Confirm movement is smooth and repeatable.', ['Q']],
+            ['IGBT Die Attach output — Functional and safety check
+Test start/stop, emergency stop, alarms, and relevant interlocks. Confirm the unloader completes a normal cycle without abnormal alarms.', ['Q']],
+            ['IGBT Die Attach output — Inspect and tighten electrical connections
+With power isolated, inspect accessible terminals, connectors, wiring, and grounding for looseness, discoloration, heat damage, or corrosion. Tighten to manufacturer specification.', ['Q']],
+            ['IGBT Die Attach output — Inspect control panel and cooling/ventilation
+Clean dust from panel interior/exterior as appropriate. Check fans, filters, vents, and cabinet temperature/airflow; replace damaged/blocked filters.', ['Q']],
+            ['IGBT Die Attach output — Inspect pneumatic FRL/regulator and valves
+Check regulator setting, filter condition, tubing, fittings, solenoid valves, and cylinders. Correct leaks and replace damaged tubing/seals as needed.', ['Q']],
+            ['IGBT Die Attach output — Inspect mechanical fasteners and frame
+Check bolts, nuts, brackets, guide rails, mounting plates, and frame for looseness, cracks, or abnormal wear. Tighten to applicable torque specification.', ['Q']],
+            ['IGBT Die Attach output — Inspect lubrication points
+Check linear guides, bearings, slides, and other manufacturer-specified lubrication points. Clean before lubricating and use the specified lubricant; do not over-lubricate.', ['Q']],
+            ['IGBT Die Attach output — Check sensors and actuator alignment
+Verify sensor brackets, stops, grippers, cylinders, and transfer mechanisms are correctly aligned. Confirm repeatable home/end positions.', ['Q']],
+            ['IGBT Die Attach output — Check cable carriers and moving cables
+Inspect cables for abrasion, pinching, excessive bending, loose connectors, and damaged insulation. Ensure cable routing has adequate movement clearance.', ['Q']],
+            ['IGBT Die Attach output — Run full operational verification
+Run the equipment through normal/manual cycles. Confirm transfer accuracy, smooth motion, pneumatic response, alarms, interlocks, and emergency stop operation. Record abnormalities.', ['Q']],
+            ['IGBT Die Attach output — Comprehensive electrical inspection
+Perform LOTO. Inspect wiring, terminals, contactors/relays, power supply, grounding, fuses/breakers, and connectors. Perform electrical tests only with qualified personnel and per site/manufacturer requirements.', ['A']],
+            ['IGBT Die Attach output — Comprehensive mechanical and pneumatic overhaul inspection
+Inspect guides, bearings, cylinders, grippers, belts/couplings, fasteners, air lines, valves, and seals. Replace worn components and renew lubrication according to the OEM maintenance specification.', ['A']],
+            ['IGBT Die Attach output — Safety and performance validation
+Verify E-stop, guards/interlocks, sensors, alarms, homing, motion limits, and complete operating sequence. Record baseline condition and corrective actions; update PM history.', ['A']],
+        ]],
+        'LDT-001' => ['model'=>'PM7DM-L2', 'name'=>'TOTA Leadframe Detach', 'items'=>[
+            ['PM7DM-L2 — Clean detach and work area
+Remove dust, particles, debris, and foreign material from the detach path, fixtures, guides, clamps/grippers, sensors, and accessible surfaces. Keep the working area clean and unobstructed.', ['Q']],
+            ['PM7DM-L2 — Inspect detach mechanism and guides
+Check clamps, guides, supports, slides, stops, and contact surfaces for looseness, damage, contamination, burrs, or misalignment. Confirm parts move freely.', ['Q']],
+            ['PM7DM-L2 — Check CDA pressure and leakage
+Verify CDA supply is within 60–80 PSI. Inspect tubing, fittings, cylinders, and valves for audible/visible leakage, damage, or abnormal movement.', ['Q']],
+            ['PM7DM-L2 — Functional and safety check
+Run a controlled detach cycle. Verify sensors, actuator sequence, material detection, start/stop, emergency stop, and interlocks. Confirm smooth operation without abnormal noise, jams, or alarms.', ['Q']],
+            ['PM7DM-L2 — Inspect electrical wiring and connections
+Apply LOTO. Inspect accessible terminals, connectors, wiring, grounding, and control components for looseness, heat marks, corrosion, or damage. Tighten to applicable specification.', ['Q']],
+            ['PM7DM-L2 — Inspect drive and actuator components
+Check motors/actuators, shafts, bearings, slides, gears, belts/couplings if fitted, brackets, and fasteners for wear, looseness, abnormal vibration, or noise.', ['Q']],
+            ['PM7DM-L2 — Inspect detaching mechanism alignment
+Check detach tools, clamps, fixtures, guide rails, stops, supports, and adjustment points. Verify alignment, secure mounting, and correct clearances; correct interference or excessive play.', ['Q']],
+            ['PM7DM-L2 — Inspect cylinders, clamps and grippers
+Check pneumatic cylinders, clamps, grippers, linkages, rollers, and contact surfaces for wear, contamination, looseness, and smooth repeatable movement.', ['Q']],
+            ['PM7DM-L2 — Inspect pneumatic FRL/regulator and valves
+Check filter/regulator, solenoid valves, tubing, fittings, cylinders, and air leaks. Verify pressure remains within 60–80 PSI and correct defects.', ['Q']],
+            ['PM7DM-L2 — Inspect sensors and sensor brackets
+Clean sensor faces and verify mounting/alignment. Check part presence/position, limit/proximity/photo sensors, connectors, and brackets for contamination, looseness, or damage.', ['Q']],
+            ['PM7DM-L2 — Check lubrication points
+Inspect manufacturer-specified lubrication points such as bearings, slides, guides, pivots, and moving mechanisms. Clean before lubrication and use only the specified lubricant.', ['Q']],
+            ['PM7DM-L2 — Full operational verification
+Run multiple normal detach cycles. Verify detaching quality, repeatability, sensor response, actuator sequence, pneumatic action, alarms, interlocks, and emergency stop. Record abnormalities.', ['Q']],
+            ['PM7DM-L2 — Comprehensive electrical inspection
+Perform LOTO. Inspect wiring, terminals, grounding, actuator/motor connections, protection devices, sensors, and control components. Qualified personnel should perform applicable electrical tests per site/OEM requirements.', ['A']],
+            ['PM7DM-L2 — Comprehensive mechanical and pneumatic inspection
+Inspect and, where necessary, replace worn guides, bearings, slides, clamps, grippers, cylinders, seals, tubing, fittings, fasteners, and drive components. Renew lubrication per OEM requirements and correct air leaks.', ['A']],
+            ['PM7DM-L2 — Safety and performance validation
+Verify emergency stop, guards/interlocks, sensors, material detection, detach sequence, alarms, start/stop controls, and complete automatic/manual operation. Record findings, corrective actions, and baseline condition.', ['A']],
+        ]],
+        'SPA-001' => ['model'=>'NeoHorizon 03IX', 'name'=>'ASM Stencil Print', 'items'=>[
+            ['Leadframe Transfer — Clean conveyor belt and work area
+Remove dust, product debris, and foreign material from the belt, rollers, frame, and accessible areas. Keep the conveyor path clear.', ['Q']],
+            ['Leadframe Transfer — Check belt/roller operation and safety
+Inspect belt for cuts, fraying, contamination, or abnormal wear. Check rollers for smooth rotation. Test start/stop and emergency stop; confirm no abnormal noise, vibration, or alarm.', ['Q']],
+            ['Leadframe Transfer — Inspect electrical and drive components
+Apply LOTO. Inspect motor, terminals, connectors, wiring, grounding, and drive components for looseness, overheating, damage, or abnormal wear. Tighten connections to applicable specification.', ['Q']],
+            ['Leadframe Transfer — Inspect belt, rollers, bearings, and alignment
+Check belt tension/tracking, rollers, pulleys, bearings, shafts, and frame alignment. Correct misalignment and lubricate only specified points with the correct lubricant.', ['Q']],
+            ['Leadframe Transfer — Inspect pneumatic and sensor systems
+Check CDA regulator/filter, tubing, fittings, valves, sensors, brackets, and cable routing. Verify 60–80 PSI where applicable, correct leaks, clean sensors, and verify sensor/interlock operation.', ['Q']],
+            ['Leadframe Transfer — Comprehensive electrical and mechanical inspection
+Perform LOTO. Inspect motor, wiring, terminals, grounding, belt, rollers, bearings, pulleys, shafts, fasteners, and drive components. Replace worn parts and perform applicable electrical tests by qualified personnel.', ['A']],
+            ['Leadframe Transfer — Complete safety and performance validation
+Inspect pneumatic/control components and verify emergency stop, guards/interlocks, sensors, start/stop controls, alarms, belt tracking, and complete conveyor sequence. Record findings and corrective actions.', ['A']],
+            ['Screen Print — Ball screw — Condition: No damage / Smooth movement', ['H']],
+            ['Screen Print — Drive belt — Condition: No damage / Not loose', ['H']],
+            ['Screen Print — Transport rail — Condition: Smooth railings', ['H']],
+            ['Screen Print — Transport drive belt — Condition: No damage / Not loose', ['H']],
+            ['Screen Print — Linear bearing — Condition: No damage / Smooth movement', ['H']],
+            ['Screen Print — Linear bearing guide rail — Condition: No damage / Smooth movement', ['H']],
+            ['Screen Print — Linear bearing block — Condition: No damage / Smooth movement', ['H']],
+            ['Screen Print — Under Screen Cleaner — Condition: Clean', ['H']],
+            ['Screen Print — Feed mechanism — Condition: No damage / Smooth movement', ['H']],
+            ['Screen Print — Oscillation motor — Condition: Good motor / Clean', ['H']],
+            ['Screen Print — Cleaner mechanism — Condition: Functional', ['H']],
+            ['Screen Print — Board clamps — Condition: Functional', ['H']],
+            ['Screen Print — Tabletop — Condition: Functional', ['H']],
+            ['Screen Print — Squeegee Mechanism — Condition: No damage / Smooth movement', ['H']],
+            ['Screen Print — Housing — Condition: Clean', ['H']],
+            ['Screen Print — Wiring — Condition: Properly harness', ['H']],
+        ]],
+    ];
+}
+
+function importIntegratedLine2027(array &$data): void {
+    if (!empty($data['integrated_line_pm_2027_imported'])) return;
+
+    $group = integratedLineChecklists2027();
+    $year = 2027;
+    $weeks = calendarWeekCount($year);
+    $indexes = [];
+    $dailyLoad = [];
+    foreach ($data['equipment'] as $index => $machine) {
+        $code = normalizedMachineId($machine['code']);
+        $indexes[$code] = $index;
+        if (isset($group[$code])) continue;
+        foreach ([APP_YEAR, $year] as $calendarYear) {
+            $plan = calendarEquipment($machine, $calendarYear);
+            for ($week = 1; $week <= calendarWeekCount($calendarYear); $week++) {
+                [$frequency, $date] = pmScheduleOccurrence($plan, $calendarYear, $week);
+                if ($frequency === '' || !str_starts_with($date, '2027-')) continue;
+                $date = advanceToPreviousScheduleDay(new DateTimeImmutable($date))->format('Y-m-d');
+                $dailyLoad[$date] = ($dailyLoad[$date] ?? 0) + 1;
+            }
+        }
+    }
+
+    $targets = [13=>'Q', 26=>'H', 39=>'Q', 52=>'A'];
+    $activeEquipment = [];
+    foreach (['logs', 'qa_reviews'] as $collection) {
+        foreach ($data[$collection] ?? [] as $entry) {
+            $log = $collection === 'qa_reviews' ? ($entry['log'] ?? []) : $entry;
+            if ((int)($log['year'] ?? APP_YEAR) === $year && isset($targets[(int)($log['week'] ?? 0)])) {
+                $activeEquipment[(int)($log['equipment_id'] ?? 0)] = true;
+            }
+        }
+    }
+    foreach ($group as $code => $definition) {
+        if (isset($indexes[$code]) && isset($activeEquipment[(int)$data['equipment'][$indexes[$code]]['id']])) {
+            error_log('Integrated line PM calendar import deferred: an existing target week has PM activity.');
+            return;
+        }
+    }
+
+    $dates = [];
+    foreach ($targets as $week => $frequency) {
+        $days = [];
+        // Prefer weekdays when they have the same load as Saturday.
+        for ($day = 1; $day <= 6; $day++) {
+            $date = (new DateTimeImmutable())->setISODate($year, $week, $day)->format('Y-m-d');
+            if (!str_starts_with($date, '2027-')) continue;
+            $days[$date] = $dailyLoad[$date] ?? 0;
+        }
+        asort($days, SORT_NUMERIC);
+        $dates[$week] = array_key_first($days);
+    }
+
+    foreach ($group as $code => $definition) {
+        $model = modelNumberForMachineId($data, $code) ?: $definition['model'];
+        $templateIndex = null;
+        foreach ($data['checklist_templates'] as $index => $template) {
+            if (strcasecmp(trim($template['model_number']), $model) === 0) {
+                $templateIndex = $index;
+                break;
+            }
+        }
+        if ($templateIndex === null) {
+            $data['checklist_templates'][] = ['id'=>$data['next_checklist_template_id']++, 'model_number'=>$model, 'items'=>[]];
+            $templateIndex = array_key_last($data['checklist_templates']);
+        }
+        $items =& $data['checklist_templates'][$templateIndex]['items'];
+        $existingItems = array_fill_keys(array_column($items, 'check_item'), true);
+        foreach ($definition['items'] as [$item, $levels]) {
+            if (isset($existingItems[$item])) continue;
+            $items[] = ['id'=>$data['next_checklist_item_id']++, 'check_item'=>$item, 'frequencies'=>$levels];
+            $existingItems[$item] = true;
+        }
+        unset($items);
+
+        $index = $indexes[$code] ?? null;
+        if ($index === null) {
+            $data['equipment'][] = ['id'=>$data['next_id']++, 'name'=>$definition['name'], 'code'=>$code, 'schedule'=>[], 'due_dates'=>[]];
+            $index = array_key_last($data['equipment']);
+        }
+        $plan = $data['equipment'][$index]['calendar_by_year'][$year] ?? [];
+        $plan['schedule'] = array_pad($plan['schedule'] ?? [], $weeks, '');
+        $plan['due_dates'] = array_pad($plan['due_dates'] ?? [], $weeks, '');
+        foreach ($targets as $week => $frequency) {
+            $plan['schedule'][$week-1] = $frequency;
+            $plan['due_dates'][$week-1] = $dates[$week];
+        }
+        $plan['planned_frequencies'] = array_values(array_unique(array_filter($plan['schedule'])));
+        $plan['planned_frequency'] ??= 'Q';
+        $plan['planned_due_date'] ??= reset($dates);
+        $plan['enrolled_on'] ??= $plan['planned_due_date'];
+        $plan['start_week'] ??= array_key_first(array_filter($plan['schedule'])) + 1;
+        $data['equipment'][$index]['calendar_by_year'][$year] = $plan;
+    }
+    $data['integrated_line_pm_2027_imported'] = true;
+    saveData($data);
+}
+
 function pmApiMachinePayload(array $data, int $year, string $today): array {
     $machines = [];
     $auxByMachineId = [];
@@ -2033,6 +2567,7 @@ if ($currentUser && ($currentUser['status']??'')!=='approved') { unset($_SESSION
 importPmCalendar($data);
 importBesiPm2027($data);
 importBesiPm2027($data, true);
+importIntegratedLine2027($data);
 
 // Scheduled and manual reminders use the same loaded calendar and completion records.
 if (PHP_SAPI === 'cli' && getenv('PM_RUN_REMINDERS') === '1') {
