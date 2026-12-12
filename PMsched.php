@@ -309,6 +309,23 @@ function uvlRad2000ChecklistItems(): array {
     ];
 }
 
+function ovbBlueMChecklistItems(): array {
+    return [
+        ['item'=>'Check the connecting and the data ofthermocouple.', 'levels'=>['M']],
+        ['item'=>'The supreme limit data should set in 180. And check whether it can work normally.', 'levels'=>['M']],
+        ['item'=>'Check whether air switch is ok(Unplug the pipe to stop heating immediately)', 'levels'=>['M']],
+        ['item'=>'5S to the whole machine surfaces', 'levels'=>['M']],
+        ['item'=>'Check ESD wiring is OK', 'levels'=>['M']],
+        ['item'=>'Check that the temperature curve on the monitoring computer is the same as the set curve.', 'levels'=>['H']],
+        ['item'=>'5S to the whole machine', 'levels'=>['H']],
+        ['item'=>'Use fine sand to remove rust and oil from home and abroad ,and se alcohol to clean the dust.', 'levels'=>['H']],
+        ['item'=>'Confirm the resistance between equipment magazine support and earth less than 1Ω.', 'levels'=>['H']],
+        ['item'=>'Check the status of seal strip', 'levels'=>['H']],
+        ['item'=>'Clean and maintenance motor and fan and', 'levels'=>['H']],
+        ['item'=>'Shut power and check the heater.', 'levels'=>['H']],
+    ];
+}
+
 function wmnNelMsa840ChecklistItems(): array {
     return [
         ['item'=>'Roller','levels'=>['W']],
@@ -2692,6 +2709,44 @@ if ((int)($data['checklist_schema_version'] ?? 0) < 7) {
     }
     unset($template);
     $data['checklist_schema_version'] = 7;
+    $securityChanged = true;
+}
+if ((int)($data['checklist_schema_version'] ?? 0) < 8) {
+    $sourceChecklists = [
+        'RAD-2000m/12' => uvlRad2000ChecklistItems(),
+        'DCI-336-KY-F4T' => ovbBlueMChecklistItems(),
+    ];
+    foreach ($sourceChecklists as $model => $sourceItems) {
+        $templateIndex = null;
+        foreach ($data['checklist_templates'] as $index => $template) {
+            if (strcasecmp(trim($template['model_number']), $model) === 0) {
+                $templateIndex = $index;
+                break;
+            }
+        }
+        if ($templateIndex === null) {
+            $data['checklist_templates'][] = ['id'=>$data['next_checklist_template_id']++, 'model_number'=>$model, 'items'=>[]];
+            $templateIndex = array_key_last($data['checklist_templates']);
+        }
+        $items =& $data['checklist_templates'][$templateIndex]['items'];
+        $existingItems = array_change_key_case(array_column($items, 'id', 'check_item'), CASE_LOWER);
+        foreach ($sourceItems as $row) {
+            $key = strtolower($row['item']);
+            if (isset($existingItems[$key])) {
+                foreach ($items as &$item) {
+                    if ($item['id'] === $existingItems[$key]) {
+                        $item['frequencies'] = $row['levels'];
+                        break;
+                    }
+                }
+                unset($item);
+                continue;
+            }
+            $items[] = ['id'=>$data['next_checklist_item_id']++, 'check_item'=>$row['item'], 'frequencies'=>$row['levels']];
+        }
+        unset($items);
+    }
+    $data['checklist_schema_version'] = 8;
     $securityChanged = true;
 }
 if ($securityChanged) saveData($data);
