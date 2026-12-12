@@ -2281,14 +2281,15 @@ function procedureR2Client(): ?\Aws\S3\S3Client {
     return $client;
 }
 
-function procedureR2Key(string $file): string {
+function procedureR2Key(string $file, string $prefix = 'pm-procedures'): string {
+    if (!in_array($prefix, ['pm-procedures', 'user-manuals'], true)) return '';
     if (!preg_match('/^[a-f0-9]{32}\.pdf$/D', $file)) return '';
-    return 'pm-procedures/' . $file;
+    return $prefix . '/' . $file;
 }
 
-function uploadProcedurePdfToR2(string $temporaryPath, string $file): bool {
+function uploadProcedurePdfToR2(string $temporaryPath, string $file, string $prefix = 'pm-procedures'): bool {
     $client = procedureR2Client();
-    $key = procedureR2Key($file);
+    $key = procedureR2Key($file, $prefix);
     if (!$client || $key === '' || !is_file($temporaryPath)) return false;
     try {
         $client->putObject([
@@ -2296,7 +2297,7 @@ function uploadProcedurePdfToR2(string $temporaryPath, string $file): bool {
             'Key' => $key,
             'SourceFile' => $temporaryPath,
             'ContentType' => 'application/pdf',
-            'Metadata' => ['purpose' => 'pm-procedure'],
+            'Metadata' => ['purpose' => $prefix === 'user-manuals' ? 'user-manual' : 'pm-procedure'],
         ]);
         return true;
     } catch (\Throwable $exception) {
@@ -2305,9 +2306,9 @@ function uploadProcedurePdfToR2(string $temporaryPath, string $file): bool {
     }
 }
 
-function readProcedurePdfFromR2(string $key): ?string {
+function readProcedurePdfFromR2(string $key, string $prefix = 'pm-procedures'): ?string {
     $client = procedureR2Client();
-    if (!$client || !preg_match('#^pm-procedures/[a-f0-9]{32}\.pdf$#D', $key)) return null;
+    if (!$client || $key === '' || $key !== procedureR2Key(basename($key), $prefix)) return null;
     try {
         $result = $client->getObject(['Bucket' => (string)getenv('R2_BUCKET'), 'Key' => $key]);
         return $result['Body']->getContents();
@@ -2317,9 +2318,9 @@ function readProcedurePdfFromR2(string $key): ?string {
     }
 }
 
-function deleteProcedurePdfFromR2(string $key): void {
+function deleteProcedurePdfFromR2(string $key, string $prefix = 'pm-procedures'): void {
     $client = procedureR2Client();
-    if (!$client || !preg_match('#^pm-procedures/[a-f0-9]{32}\.pdf$#D', $key)) return;
+    if (!$client || $key === '' || $key !== procedureR2Key(basename($key), $prefix)) return;
     try {
         $client->deleteObject(['Bucket' => (string)getenv('R2_BUCKET'), 'Key' => $key]);
     } catch (\Throwable $exception) {
@@ -2946,6 +2947,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['export_procedure_pdfs']
     exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['manual_pdf'])) {
+    if (!$currentUser) { http_response_code(403); exit('Approved login required.'); }
+    $id = is_string($_GET['manual_pdf']) ? $_GET['manual_pdf'] : '';
+    $manual = $data['user_manuals'][$id] ?? null;
+    if (!$manual) { http_response_code(404); exit('User manual not found.'); }
+    if (isset($dataLock) && is_resource($dataLock)) { flock($dataLock, LOCK_UN); fclose($dataLock); }
+    session_write_close();
+    $pdf = readProcedurePdfFromR2($manual['storage_key'], 'user-manuals');
+    if ($pdf === null || $pdf === '') { http_response_code(404); exit('The manual PDF is unavailable. Contact Equipment Engineering.'); }
+    $name = trim((string)preg_replace('/[^A-Za-z0-9_-]+/', '-', $manual['title']), '-');
+    $name = ($name !== '' ? substr($name, 0, 100) : 'User-Manual').'.pdf';
+    $disposition = ($_GET['download'] ?? '') === '1' ? 'attachment' : 'inline';
+    header('Content-Type: application/pdf');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store');
+    header('Content-Disposition: '.$disposition.'; filename="'.$name.'"');
+    header('Content-Length: '.strlen($pdf));
+    echo $pdf;
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['procedure_pdf'])) {
     if (!$currentUser) { http_response_code(403); exit('Approved login required.'); }
     $id = (string)$_GET['procedure_pdf'];
@@ -3020,8 +3042,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['save_qa_rules','save_procedure','delete_procedure','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
-    $adminActions=['save_qa_rules','save_procedure','delete_procedure','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email','send_test_email'];
+    $loginActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
+    $adminActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email','send_test_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
         setFlash('Please log in with an approved account to perform this transaction.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
@@ -3068,6 +3090,82 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (in_array($action, ['complete_pm', 'complete_callback', 'callback_pm'], true) && !$canSubmitPm) {
         http_response_code(403);
         exit('QA accounts can review submitted PMs and callbacks. Maintenance submits the work.');
+    }
+    if ($action === 'save_manual' || $action === 'delete_manual') {
+        if (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token'])) {
+            http_response_code(403);
+            exit('Reload the user manual form and try again.');
+        }
+        $id = is_string($_POST['manual_id'] ?? null) ? $_POST['manual_id'] : '';
+        $existing = $data['user_manuals'][$id] ?? null;
+        $redirect = $_SERVER['PHP_SELF'].'?view=user_manual&year='.$calendarYear;
+        if (($id !== '' || $action === 'delete_manual') && (!$existing || $existing['edit_token'] !== ($_POST['edit_token'] ?? null))) {
+            setFlash('The manual was removed or revised. Review the current list.');
+            header('Location: '.$redirect, true, 303);
+            exit;
+        }
+        if ($action === 'delete_manual') {
+            unset($data['user_manuals'][$id]);
+            auditAction($data, $currentUser, 'DELETE_USER_MANUAL', $existing['title']);
+            saveData($data);
+            deleteProcedurePdfFromR2($existing['storage_key'], 'user-manuals');
+            setFlash('User manual deleted.');
+            header('Location: '.$redirect, true, 303);
+            exit;
+        }
+
+        $title = is_string($_POST['title'] ?? null) ? trim($_POST['title']) : '';
+        $description = is_string($_POST['description'] ?? null) ? trim($_POST['description']) : '';
+        $upload = $_FILES['manual_pdf'] ?? [];
+        $uploadError = $upload['error'] ?? UPLOAD_ERR_NO_FILE;
+        $storageKey = $existing['storage_key'] ?? '';
+        $newKey = '';
+        $error = '';
+        if ($title === '' || strlen($title) > 180 || strlen($description) > 1000) {
+            $error = 'Enter a title of up to 180 bytes and a description of up to 1,000 bytes.';
+        } elseif ($uploadError === UPLOAD_ERR_NO_FILE && !$existing) {
+            $error = 'Choose a PDF to upload.';
+        } elseif ($uploadError !== UPLOAD_ERR_NO_FILE) {
+            $temp = (string)($upload['tmp_name'] ?? '');
+            if ($uploadError !== UPLOAD_ERR_OK || !is_uploaded_file($temp) || ($upload['size'] ?? 0) > PROCEDURE_MAX_BYTES) {
+                $error = 'Upload failed. Choose a PDF of 10 MB or less.';
+            } elseif (!class_exists('finfo') || strtolower(pathinfo((string)$upload['name'], PATHINFO_EXTENSION)) !== 'pdf'
+                || (new finfo(FILEINFO_MIME_TYPE))->file($temp) !== 'application/pdf'
+                || file_get_contents($temp, false, null, 0, 5) !== '%PDF-') {
+                $error = 'Choose a valid PDF file. PHP Fileinfo must be enabled.';
+            } elseif (!procedureR2Configured() || procedureR2Client() === null) {
+                $error = 'PDF storage is unavailable. Check the Cloudflare R2 configuration.';
+            } else {
+                $file = bin2hex(random_bytes(16)).'.pdf';
+                if (uploadProcedurePdfToR2($temp, $file, 'user-manuals')) {
+                    $newKey = procedureR2Key($file, 'user-manuals');
+                } else {
+                    $error = 'PDF upload failed. Check the Cloudflare R2 bucket permissions.';
+                }
+            }
+        }
+        if ($error !== '') {
+            setFlash($error);
+            if ($existing) $redirect .= '&edit_manual='.rawurlencode($id).'#manualEditor';
+            header('Location: '.$redirect, true, 303);
+            exit;
+        }
+        if ($id === '') $id = bin2hex(random_bytes(16));
+        $data['user_manuals'][$id] = [
+            'title'=>$title, 'description'=>$description, 'storage_key'=>$newKey ?: $storageKey,
+            'edit_token'=>bin2hex(random_bytes(16)), 'updated_at'=>date('c'),
+        ];
+        auditAction($data, $currentUser, $existing ? 'REVISE_USER_MANUAL' : 'ADD_USER_MANUAL', $title);
+        try {
+            saveData($data);
+        } catch (RuntimeException $exception) {
+            if ($newKey !== '') deleteProcedurePdfFromR2($newKey, 'user-manuals');
+            throw $exception;
+        }
+        if ($newKey !== '' && $storageKey !== '') deleteProcedurePdfFromR2($storageKey, 'user-manuals');
+        setFlash($existing ? 'User manual updated.' : 'User manual uploaded.');
+        header('Location: '.$redirect, true, 303);
+        exit;
     }
     if ($action === 'delete_procedure') {
         if (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token'])) {
@@ -3645,7 +3743,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         header('Location: '.$_SERVER['PHP_SELF'].'?view=records&equipment_id='.$equipmentId.'&record_ww='.$recordWeek.'&year='.$calendarYear); exit;
     }
-    if ($action === 'reset_data') { $users=$data['users']; $nextUserId=$data['next_user_id']; $auditLogs=$data['audit_logs']; $procedures=$data['procedures']??[]; $data=initialData(); $data['qa_approval_settings']=$qaRules; $data['procedures']=$procedures; $data['users']=$users; $data['next_user_id']=$nextUserId; $data['audit_logs']=$auditLogs; auditAction($data,$currentUser,'RESET_SCHEDULE','Reference schedule restored.'); saveData($data); setFlash('Reference schedule restored.'); }
+    if ($action === 'reset_data') { $users=$data['users']; $nextUserId=$data['next_user_id']; $auditLogs=$data['audit_logs']; $procedures=$data['procedures']??[]; $manuals=$data['user_manuals']??[]; $data=initialData(); $data['user_manuals']=$manuals; $data['qa_approval_settings']=$qaRules; $data['procedures']=$procedures; $data['users']=$users; $data['next_user_id']=$nextUserId; $data['audit_logs']=$auditLogs; auditAction($data,$currentUser,'RESET_SCHEDULE','Reference schedule restored.'); saveData($data); setFlash('Reference schedule restored.'); }
     $returnWeek=isset($_POST['return_ww']) ? max(1,min($weekCount,(int)$_POST['return_ww'])) : 0;
     header('Location: '.$_SERVER['PHP_SELF'].($returnWeek?'?view=dashboard&ww='.$returnWeek.'&year='.$calendarYear:((($_GET['view']??'')==='manage')?$manageScheduleUrl:''))); exit;
 }
@@ -3670,7 +3768,7 @@ $currentWeek=$calendarYear===$currentIsoYear ? (int)date('W') : 0;
 $selectedWeek=max(1,min($weekCount,(int)($_GET['ww']??($calendarYear<$currentIsoYear?$weekCount:$currentWeek))));
 $requestedView=(string)($_GET['view']??'dashboard');
 $canConfigure = $isAdministrator;
-$availableViews = ['manage', 'profile', 'records', 'completed', 'procedure', 'about'];
+$availableViews = ['manage', 'profile', 'records', 'completed', 'procedure', 'user_manual', 'about'];
 if ($canManageMachines) $availableViews = array_merge($availableViews, ['aux', 'checklists', 'kpi', 'ng_findings']);
 if ($isAdministrator) $availableViews = array_merge($availableViews, ['admin', 'configuration']);
 $view = in_array($requestedView, $availableViews, true) ? $requestedView : 'dashboard';
@@ -4098,7 +4196,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </body></html><?php exit; endif;?>
 <aside class="app-sidebar">
 <?php if($currentUser):?><div class="sidebar-user"><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div></div><?php endif;?>
-<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 17a8 8 0 1 1 16 0M12 15l4-4M5 17h14"></path></svg>Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16v14H4zM4 10h16M8 4v4m8-4v4M8 14h2m4 0h2"></path></svg><?=$canManageMachines?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h7"></path></svg>PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 4h14v16H5zM8 12l3 3 5-6"></path></svg>Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a8 5 0 0 1 16 0v2"></path></svg>My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4"></path></svg>Admin Approval</a><?php endif;?><?php if($canManageMachines):?><a class="<?=$view==='aux'?'active':''?>" href="?view=aux"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16v12H4zM8 10h3m2 0h3m-8 4h8"></path></svg>Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17 12v8H4V5h11M8 11l3 3 8-9"></path></svg>PM Checklists</a><a class="<?=$view==='ng_findings'?'active':''?>" href="?view=ng_findings&amp;year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l10 17H2zM12 9v5m0 3h.01"></path></svg>PM NG Findings</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h16M7 17v-5m5 5V8m5 9V4"></path></svg>PM KPI</a><?php endif;?><?php if($isAdministrator):?><a href="?download_json=1" title="Download the latest complete application data as JSON"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"></path></svg>Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"></path></svg>System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14"></path></svg>Procedure</a><a class="<?=$view==='about'?'active':''?>" <?=$view==='about'?'aria-current="page"':''?> href="?view=about&amp;year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 11v6m0-10h.01"></path></svg>About</a></nav>
+<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 17a8 8 0 1 1 16 0M12 15l4-4M5 17h14"></path></svg>Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16v14H4zM4 10h16M8 4v4m8-4v4M8 14h2m4 0h2"></path></svg><?=$canManageMachines?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h7"></path></svg>PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 4h14v16H5zM8 12l3 3 5-6"></path></svg>Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a8 5 0 0 1 16 0v2"></path></svg>My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4"></path></svg>Admin Approval</a><?php endif;?><?php if($canManageMachines):?><a class="<?=$view==='aux'?'active':''?>" href="?view=aux"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16v12H4zM8 10h3m2 0h3m-8 4h8"></path></svg>Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17 12v8H4V5h11M8 11l3 3 8-9"></path></svg>PM Checklists</a><a class="<?=$view==='ng_findings'?'active':''?>" href="?view=ng_findings&amp;year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l10 17H2zM12 9v5m0 3h.01"></path></svg>PM NG Findings</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h16M7 17v-5m5 5V8m5 9V4"></path></svg>PM KPI</a><?php endif;?><?php if($isAdministrator):?><a href="?download_json=1" title="Download the latest complete application data as JSON"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"></path></svg>Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"></path></svg>System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14"></path></svg>Procedure</a><a class="<?=$view==='user_manual'?'active':''?>" <?=$view==='user_manual'?'aria-current="page"':''?> href="?view=user_manual&amp;year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 4h13a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2V4Zm0 13h15M9 8h7m-7 4h7"></path></svg>User Manual</a><a class="<?=$view==='about'?'active':''?>" <?=$view==='about'?'aria-current="page"':''?> href="?view=about&amp;year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 11v6m0-10h.01"></path></svg>About</a></nav>
 <div class="sidebar-logout"><?php if($currentUser):?><form method="post"><input type="hidden" name="action" value="logout"><button class="btn">Log Out</button></form><?php endif;?></div>
 </aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
@@ -4777,6 +4875,62 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   </tbody>
  </table></div>
 </section>
+<?php elseif($view==='user_manual'):
+ $manuals = $data['user_manuals'] ?? [];
+ uasort($manuals, fn($a,$b) => strnatcasecmp($a['title'], $b['title']));
+ $manualEditId = $isAdministrator && is_string($_GET['edit_manual'] ?? null) ? $_GET['edit_manual'] : '';
+ $manualDraft = $manuals[$manualEditId] ?? null;
+?>
+<section class="panel">
+ <h2>User Manual</h2>
+ <p>Open or download e‑PM guides for using the system.</p>
+ <?php if ($isAdministrator): ?><a class="btn" href="#manualEditor">Upload Manual</a><?php endif; ?>
+ <?php if (!$manuals): ?><p>No user manuals have been uploaded.</p><?php else: ?>
+ <div class="table-wrap" style="margin-top:14px">
+ <table class="due-table" style="min-width:620px">
+  <thead><tr><th>Manual</th><th>Description</th><th>Last updated (IST)</th><th>Actions</th></tr></thead>
+  <tbody><?php foreach ($manuals as $id => $manual): ?>
+   <tr><td><b><?=e($manual['title'])?></b></td>
+    <td style="white-space:pre-wrap;overflow-wrap:anywhere"><?=e($manual['description'])?></td>
+    <td><?=e(date('d/m/Y H:i',strtotime($manual['updated_at'])))?></td>
+    <td><div class="actions">
+     <a class="btn" href="?manual_pdf=<?=e(rawurlencode((string)$id))?>" target="_blank" rel="noopener">View PDF</a>
+     <a class="btn secondary" href="?manual_pdf=<?=e(rawurlencode((string)$id))?>&amp;download=1">Download PDF</a>
+     <?php if ($isAdministrator): ?>
+     <a class="btn secondary" href="?view=user_manual&amp;year=<?=$calendarYear?>&amp;edit_manual=<?=e(rawurlencode((string)$id))?>#manualEditor">Edit</a>
+     <form method="post" action="?view=user_manual&amp;year=<?=$calendarYear?>" onsubmit="return confirm('Delete this user manual?')">
+      <input type="hidden" name="action" value="delete_manual">
+      <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
+      <input type="hidden" name="manual_id" value="<?=e((string)$id)?>">
+      <input type="hidden" name="edit_token" value="<?=e($manual['edit_token'])?>">
+      <button type="submit" class="btn danger">Delete</button>
+     </form>
+     <?php endif; ?>
+    </div></td>
+   </tr>
+  <?php endforeach; ?></tbody>
+ </table></div>
+ <?php endif; ?>
+</section>
+<?php if ($isAdministrator): ?>
+<section class="panel" id="manualEditor" style="margin-top:16px">
+ <h3><?=$manualDraft ? 'Edit User Manual' : 'Upload User Manual'?></h3>
+ <form method="post" action="?view=user_manual&amp;year=<?=$calendarYear?>" enctype="multipart/form-data" class="grid" style="max-width:800px">
+  <input type="hidden" name="action" value="save_manual">
+  <input type="hidden" name="pm_form_token" value="<?=e($pmFormToken)?>">
+  <input type="hidden" name="manual_id" value="<?=$manualDraft ? e($manualEditId) : ''?>">
+  <input type="hidden" name="edit_token" value="<?=e($manualDraft['edit_token'] ?? '')?>">
+  <label class="field full">Title<input name="title" required maxlength="180" value="<?=e($manualDraft['title'] ?? '')?>"></label>
+  <label class="field full">Description (optional)<textarea name="description" maxlength="1000" rows="3"><?=e($manualDraft['description'] ?? '')?></textarea></label>
+  <label class="field full"><?=$manualDraft ? 'Replacement PDF (optional)' : 'Manual PDF'?>
+   <input type="file" name="manual_pdf" accept=".pdf,application/pdf" <?=$manualDraft ? '' : 'required'?>>
+   <small>Maximum 10 MB.</small>
+  </label>
+  <?php if ($manualDraft): ?><a class="btn secondary" href="?view=user_manual&amp;year=<?=$calendarYear?>">Cancel Edit</a><?php endif; ?>
+  <button type="submit"><?=$manualDraft ? 'Save Changes' : 'Upload Manual'?></button>
+ </form>
+</section>
+<?php endif; ?>
 <?php elseif($view==='about'):?>
 <section class="about-page" aria-labelledby="about-heading">
  <h2 id="about-heading">About</h2>
