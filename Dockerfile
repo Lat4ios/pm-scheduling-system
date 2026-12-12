@@ -32,7 +32,6 @@ RUN printf '%s\n' 'upload_max_filesize=12M' 'post_max_size=14M' > /usr/local/etc
 
 WORKDIR /var/www/html
 COPY PMsched.php /var/www/html/index.php
-COPY login-background.webp /var/www/html/login-background.webp
 COPY composer.json /var/www/html/composer.json
 RUN composer install --no-dev --prefer-dist --no-interaction --classmap-authoritative --working-dir=/var/www/html
 # Generate rewrite rules during the image build.
