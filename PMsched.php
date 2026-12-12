@@ -302,10 +302,10 @@ function roaR0832ChecklistItems(): array {
 function uvlRad2000ChecklistItems(): array {
     return [
         ['item'=>'External Machine Body Cleaning','levels'=>['Q']],
-        ['item'=>'Wafer Ring Mounting Cleaning','levels'=>['Q']],
-        ['item'=>'UV Lamp Calibration and Lamp Replacement After 1,000 Hours','levels'=>['Q']],
+        ['item'=>'Wafer Ring mounting cleaning','levels'=>['Q']],
+        ['item'=>'UV lamp Calibration(change the lamp after 1000H)','levels'=>['Q']],
         ['item'=>'Safety Lock Sensor Inspection','levels'=>['Q']],
-        ['item'=>'ESD Ground-Wire Inspection','levels'=>['Q']],
+        ['item'=>'ESD Ground wire','levels'=>['Q']],
     ];
 }
 
@@ -2711,7 +2711,7 @@ if ((int)($data['checklist_schema_version'] ?? 0) < 7) {
     $data['checklist_schema_version'] = 7;
     $securityChanged = true;
 }
-if ((int)($data['checklist_schema_version'] ?? 0) < 8) {
+if ((int)($data['checklist_schema_version'] ?? 0) < 9) {
     $sourceChecklists = [
         'RAD-2000m/12' => uvlRad2000ChecklistItems(),
         'DCI-336-KY-F4T' => ovbBlueMChecklistItems(),
@@ -2730,11 +2730,23 @@ if ((int)($data['checklist_schema_version'] ?? 0) < 8) {
         }
         $items =& $data['checklist_templates'][$templateIndex]['items'];
         $existingItems = array_change_key_case(array_column($items, 'id', 'check_item'), CASE_LOWER);
+        if ($model === 'RAD-2000m/12') {
+            $previousNames = [
+                'uv lamp calibration(change the lamp after 1000h)' => 'uv lamp calibration and lamp replacement after 1,000 hours',
+                'esd ground wire' => 'esd ground-wire inspection',
+            ];
+            foreach ($previousNames as $currentName => $previousName) {
+                if (!isset($existingItems[$currentName]) && isset($existingItems[$previousName])) {
+                    $existingItems[$currentName] = $existingItems[$previousName];
+                }
+            }
+        }
         foreach ($sourceItems as $row) {
             $key = strtolower($row['item']);
             if (isset($existingItems[$key])) {
                 foreach ($items as &$item) {
                     if ($item['id'] === $existingItems[$key]) {
+                        $item['check_item'] = $row['item'];
                         $item['frequencies'] = $row['levels'];
                         break;
                     }
@@ -2746,7 +2758,7 @@ if ((int)($data['checklist_schema_version'] ?? 0) < 8) {
         }
         unset($items);
     }
-    $data['checklist_schema_version'] = 8;
+    $data['checklist_schema_version'] = 9;
     $securityChanged = true;
 }
 if ($securityChanged) saveData($data);
@@ -3765,7 +3777,7 @@ if ($recordEquipmentId>0 && $recordWorkWeek>0) {
         usort($recordLogs,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
     }
 }
-$auxMachineIds=[]; $auxMachineNames=[]; $auxCategories=[]; $auxModelNumbers=[]; $equipmentModelMap=[]; $checklistSelectOptions=[];
+$auxMachineIds=[]; $auxMachineNames=[]; $auxCategories=[]; $auxModelNumbers=[]; $checklistViewModels=[]; $equipmentModelMap=[]; $checklistSelectOptions=[];
 foreach (($data['aux_information']??[]) as $auxFilterRow) {
     $auxValues=normalizeAuxInformationRow(is_array($auxFilterRow['values']??null)?$auxFilterRow['values']:[]);
     if ($auxValues[0]!=='') $auxMachineIds[$auxValues[0]]=$auxValues[0];
@@ -3773,7 +3785,15 @@ foreach (($data['aux_information']??[]) as $auxFilterRow) {
     if ($auxValues[4]!=='') $auxCategories[$auxValues[4]]=$auxValues[4];
     if ($auxValues[7]!=='') {
         $auxModelNumbers[$auxValues[7]]=$auxValues[7];
-        if ($view==='checklists') $checklistSelectOptions[]=['category'=>$auxValues[4],'machine'=>$auxValues[1],'model'=>$auxValues[7],'code'=>$auxValues[0]];
+    }
+    if ($view === 'checklists') {
+        $viewModel = normalizedMachineId($auxValues[0]) === 'UVL-001'
+            ? checklistPrefixModelMap()['UVL'] : $auxValues[7];
+        if ($viewModel !== '') $checklistViewModels[$viewModel] = $viewModel;
+        if ($viewModel !== '' || $auxValues[7] !== '') {
+            $checklistSelectOptions[]=['category'=>$auxValues[4], 'machine'=>$auxValues[1],
+                'model'=>$auxValues[7], 'view_model'=>$viewModel, 'code'=>$auxValues[0]];
+        }
     }
     if ($auxValues[0]!=='' && $auxValues[7]!=='') $equipmentModelMap[strtolower(normalizedMachineId($auxValues[0]))]=$auxValues[7];
 }
@@ -3787,7 +3807,7 @@ if ($checklistMachineId !== '') {
         fn($option) => $option['code'] === $checklistMachineId
             && (($_GET['checklist_category'] ?? '') === '' || $option['category'] === $_GET['checklist_category'])
             && (($_GET['checklist_machine'] ?? '') === '' || $option['machine'] === $_GET['checklist_machine'])
-    ), 'model')));
+    ), 'view_model')));
     if (!in_array($checklistModelNumber, $matchingModels, true)) {
         $checklistModelNumber = count($matchingModels) === 1 ? $matchingModels[0] : '';
     }
@@ -4180,7 +4200,8 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
      $selectedMachine=$viewing?(string)($_GET['checklist_machine']??''):'';
      $modelOptions = !$viewing && $isEngineer
          ? array_filter($auxModelNumbers, fn($model) => !isset($engineerScope['sharedModels'][strtolower($model)]))
-         : $auxModelNumbers;
+         : ($viewing ? $checklistViewModels : $auxModelNumbers);
+     natcasesort($modelOptions);
  ?>
  <h3><?=e($label)?></h3>
  <form method="<?=$viewing?'get':'post'?>" class="toolbar checklist-selection">
@@ -4237,7 +4258,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
      if (machineId) update(machineId,machineMatches.map(row=>row.code));
      const selectedMachines = machineId?.value
          ? machineMatches.filter(row=>row.code===machineId.value) : machineMatches;
-     update(model,selectedMachines.map(row=>row.model).filter(value=>allowedModels.has(value)));
+     update(model,selectedMachines.map(row=>machineId ? row.view_model : row.model).filter(value=>allowedModels.has(value)));
      if (machineId?.value && model.options.length===2) model.selectedIndex=1;
     }
     category.addEventListener('change',filter);
