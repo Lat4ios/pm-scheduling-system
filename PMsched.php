@@ -471,7 +471,7 @@ function findChecklistTemplate(array $data, string $machineId): ?array {
     return $modelNumber==='' ? null : findChecklistTemplateByModel($data,$modelNumber);
 }
 
-function renderMissingPmChecklist(array $data, array $latestChecklists, array $log, string $machineId): void {
+function renderMissingPmChecklist(array $data, array $latestChecklists, array $log, string $machineId, bool $hasCompletion = true): void {
     $frequency = (string)($log['frequency'] ?? '');
     $key = (int)($log['equipment_id'] ?? 0).':'.$frequency;
     $recent = $latestChecklists[$key] ?? null;
@@ -485,7 +485,7 @@ function renderMissingPmChecklist(array $data, array $latestChecklists, array $l
         $source = 'Current checklist template for this machine and frequency.';
     }
     ?>
-    <p>This completion has no saved checklist results.</p>
+    <?php if ($hasCompletion): ?><p>This completion has no saved checklist results.</p><?php endif; ?>
     <?php if ($items): ?>
     <h4>Reference Checklist</h4>
     <p><?=e($source)?></p>
@@ -497,6 +497,8 @@ function renderMissingPmChecklist(array $data, array $latestChecklists, array $l
       <?php endforeach; ?>
      </tbody>
     </table>
+    <?php else: ?>
+    <p>No reference checklist is available for this machine and frequency.</p>
     <?php endif;
 }
 
@@ -4083,6 +4085,27 @@ if ($view === 'completed') {
 $recordEquipmentId=max(0,(int)($_GET['equipment_id']??0));
 $recordWorkWeek=max(0,min($weekCount,(int)($_GET['record_ww']??0)));
 $recordSearchSubmitted=$view==='records' && array_key_exists('equipment_id',$_GET) && array_key_exists('record_ww',$_GET);
+$historicalMissingRecords = [];
+if ($view === 'records' && !$recordSearchSubmitted) {
+    $monthStart = date('Y-m-01');
+    foreach ($calendarMachines as $machine) {
+        for ($week = 1; $week <= $weekCount; $week++) {
+            [$frequency, $dueDate] = pmScheduleOccurrence($machine, $calendarYear, $week);
+            if ($frequency === '' || $dueDate === '' || $dueDate >= $monthStart
+                || isset($completed[$machine['id'].'-'.$week])) continue;
+            $historicalMissingRecords[] = [
+                'id' => (int)$machine['id'],
+                'code' => $machine['code'],
+                'name' => $machine['name'],
+                'week' => $week,
+                'frequency' => $frequency,
+                'due_date' => $dueDate,
+            ];
+        }
+    }
+    usort($historicalMissingRecords, fn($a, $b) =>
+        strcmp($b['due_date'], $a['due_date']) ?: strnatcasecmp($a['code'], $b['code']));
+}
 $recordEquipment=null; $recordLogs=[]; $recordFrequency=''; $recordDueDate='';
 if ($recordEquipmentId>0 && $recordWorkWeek>0) {
     foreach ($calendarMachines as $eq) if ((int)$eq['id']===$recordEquipmentId) { $recordEquipment=$eq; break; }
@@ -4493,7 +4516,28 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <section class="panel">
  <h2 style="margin-top:0">Machine PM Records</h2>
  <form method="get" class="toolbar"><input type="hidden" name="view" value="records"><input type="hidden" name="year" value="<?=$calendarYear?>"><label for="recordEquipment"><b>Equipment ID</b></label><select id="recordEquipment" name="equipment_id" required><option value="">Select Equipment ID</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=$filterEq['id']?>" <?=$recordEquipmentId===(int)$filterEq['id']?'selected':''?>><?=e($filterEq['code'].' — '.$filterEq['name'])?></option><?php endforeach;?></select><label for="recordWorkWeek"><b>Work Week (WW)</b></label><select id="recordWorkWeek" name="record_ww" required><option value="">Select Work Week</option><?php for($recordWeekOption=1;$recordWeekOption<=$weekCount;$recordWeekOption++):$recordWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$recordWeekOption);$recordWeekEnd=$recordWeekStart->modify('+5 days');?><option value="<?=$recordWeekOption?>" <?=$recordWorkWeek===$recordWeekOption?'selected':''?>>WW<?=str_pad((string)$recordWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($recordWeekStart->format('M d'))?>–<?=e($recordWeekEnd->format('M d'))?></option><?php endfor;?></select><button>Search PM Records</button><?php if($recordEquipment && $recordWorkWeek>0 && $recordLogs):?><button type="button" class="btn secondary" onclick="printAllRecords()">Export Filtered PDF</button><?php endif;?></form>
- <?php if(!$recordSearchSubmitted):?><p>Select an Equipment ID and Work Week (WW) to display the scheduled PM and any completed log sheet.</p>
+ <?php if(!$recordSearchSubmitted):?>
+ <p>Select an Equipment ID and Work Week (WW) to display the scheduled PM and any completed log sheet.</p>
+ <h3>Past Scheduled PMs Without a Finalized Record</h3>
+ <?php if ($historicalMissingRecords): ?>
+ <div class="table-wrap" style="max-height:480px">
+  <table class="due-table">
+   <thead><tr><th>Scheduled Date</th><th>Work Week</th><th>Machine ID</th><th>Machine</th><th>Frequency</th><th>Sheet</th></tr></thead>
+   <tbody>
+   <?php foreach ($historicalMissingRecords as $row): ?>
+    <tr>
+     <td><?=e(date('d/m/Y', strtotime($row['due_date'])))?></td>
+     <td>WW<?=sprintf('%02d',$row['week'])?></td>
+     <td><?=e($row['code'])?></td>
+     <td><?=e($row['name'])?></td>
+     <td><?=e(frequencyName($row['frequency']))?></td>
+     <td><a class="btn secondary" href="?view=records&amp;year=<?=$calendarYear?>&amp;equipment_id=<?=$row['id']?>&amp;record_ww=<?=$row['week']?>">View Reference Sheet</a></td>
+    </tr>
+   <?php endforeach; ?>
+   </tbody>
+  </table>
+ </div>
+ <?php else: ?><p>No scheduled PMs from previous months are missing a finalized record in this calendar.</p><?php endif; ?>
  <?php elseif($recordEquipmentId<=0 || $recordWorkWeek<=0):?><div class="flash">Please select both Equipment ID and Work Week (WW).</div>
  <?php elseif(!$recordEquipment):?><div class="flash">Please select a valid Equipment ID.</div>
  <?php elseif(!$recordLogs && $recordFrequency !== '' && $recordDueDate !== ''):?>
@@ -4506,13 +4550,10 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
    <div><b>Scheduled Due Date</b><br><?=e(date('d/m/Y', strtotime($recordDueDate)))?></div>
   </div>
   <p>No finalized completion has been recorded.<?=hasPmOverdueOverride($calendarYear,$recordWorkWeek,$recordDueDate,date('Y-m-d'))?' This occurrence is exempt from overdue reporting.':''?></p>
-  <?php $plannedTemplate = findChecklistTemplate($data, (string)$recordEquipment['code']);
-    $plannedItems = array_filter($plannedTemplate['items'] ?? [], fn($item) => checklistItemAppliesToFrequency($item['frequencies'] ?? [], $recordFrequency)); ?>
-  <?php if ($plannedItems): ?>
-   <table class="due-table record-checklist"><thead><tr><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody>
-    <?php foreach ($plannedItems as $item): ?><tr><td><?=e($item['check_item'])?></td><td></td><td></td></tr><?php endforeach; ?>
-   </tbody></table>
-  <?php endif; ?>
+  <?php renderMissingPmChecklist($data, $latestChecklists, [
+      'equipment_id' => $recordEquipmentId,
+      'frequency' => $recordFrequency,
+  ], (string)$recordEquipment['code'], false); ?>
  </article>
  <button type="button" class="btn secondary" onclick="printRecord('scheduledPmSheet')">Print / Download PDF</button>
  <?php elseif(!$recordLogs):?><div class="flash">No completed PM record was found for <?=e($recordEquipment['code'])?> in WW<?=str_pad((string)$recordWorkWeek,2,'0',STR_PAD_LEFT)?>.</div>
