@@ -3718,12 +3718,26 @@ foreach (($data['aux_information']??[]) as $auxFilterRow) {
     if ($auxValues[4]!=='') $auxCategories[$auxValues[4]]=$auxValues[4];
     if ($auxValues[7]!=='') {
         $auxModelNumbers[$auxValues[7]]=$auxValues[7];
-        if ($view==='checklists') $checklistSelectOptions[]=['category'=>$auxValues[4],'machine'=>$auxValues[1],'model'=>$auxValues[7]];
+        if ($view==='checklists') $checklistSelectOptions[]=['category'=>$auxValues[4],'machine'=>$auxValues[1],'model'=>$auxValues[7],'code'=>$auxValues[0]];
     }
     if ($auxValues[0]!=='' && $auxValues[7]!=='') $equipmentModelMap[strtolower(normalizedMachineId($auxValues[0]))]=$auxValues[7];
 }
 natcasesort($auxMachineIds); natcasesort($auxMachineNames); natcasesort($auxCategories); natcasesort($auxModelNumbers);
-$checklistModelNumber=trim((string)($_GET['model_number']??'')); $selectedChecklistTemplate=$checklistModelNumber!==''?findChecklistTemplateByModel($data,$checklistModelNumber):null;
+$checklistModelNumber = trim((string)($_GET['model_number'] ?? ''));
+$checklistMachineId = $view === 'checklists' && is_string($_GET['checklist_machine_id'] ?? null)
+    ? ($_GET['checklist_machine_id']) : '';
+if (!isset($auxMachineIds[$checklistMachineId])) $checklistMachineId = '';
+if ($checklistMachineId !== '') {
+    $matchingModels = array_values(array_unique(array_column(array_filter($checklistSelectOptions,
+        fn($option) => $option['code'] === $checklistMachineId
+            && (($_GET['checklist_category'] ?? '') === '' || $option['category'] === $_GET['checklist_category'])
+            && (($_GET['checklist_machine'] ?? '') === '' || $option['machine'] === $_GET['checklist_machine'])
+    ), 'model')));
+    if (!in_array($checklistModelNumber, $matchingModels, true)) {
+        $checklistModelNumber = count($matchingModels) === 1 ? $matchingModels[0] : '';
+    }
+}
+$selectedChecklistTemplate = $checklistModelNumber !== '' ? findChecklistTemplateByModel($data, $checklistModelNumber) : null;
 $monthDays = $monthOccurrences = $dailyPmCount = $monthWeekSpans = [];
 $monthTitle = '';
 if ($view === 'manage' && $scheduleMonth) {
@@ -4129,6 +4143,16 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
     <?php foreach($auxMachineNames as $option): ?><option value="<?=e($option)?>" <?=$selectedMachine===$option?'selected':''?>><?=e($option)?></option><?php endforeach; ?>
    </select>
   </label>
+  <?php if ($viewing): ?>
+  <label class="field">Machine ID
+   <select name="checklist_machine_id">
+    <option value="">All Machine IDs</option>
+    <?php foreach ($auxMachineIds as $option): ?>
+    <option value="<?=e($option)?>" <?=$checklistMachineId===$option?'selected':''?>><?=e($option)?></option>
+    <?php endforeach; ?>
+   </select>
+  </label>
+  <?php endif; ?>
   <label class="field">Model Number
    <select name="model_number" required>
     <option value="">Select model</option>
@@ -4143,7 +4167,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
    const equipment = <?=json_encode($checklistSelectOptions, JSON_HEX_TAG|JSON_INVALID_UTF8_SUBSTITUTE)?>;
    const compare = (a,b) => a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'});
    for(const form of document.querySelectorAll('.checklist-selection')){
-    const {checklist_category:category,checklist_machine:machine,model_number:model}=form.elements;
+    const {checklist_category:category,checklist_machine:machine,checklist_machine_id:machineId,model_number:model}=form.elements;
     function update(select,choices){
      const selected=select.value;
      const values=[...new Set(choices.filter(Boolean))].sort(compare);
@@ -4155,10 +4179,15 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
      const categoryMatches=equipment.filter(row=>!category.value||row.category===category.value);
      update(machine,categoryMatches.map(row=>row.machine));
      const machineMatches=categoryMatches.filter(row=>!machine.value||row.machine===machine.value);
-     update(model,machineMatches.map(row=>row.model).filter(value=>allowedModels.has(value)));
+     if (machineId) update(machineId,machineMatches.map(row=>row.code));
+     const selectedMachines = machineId?.value
+         ? machineMatches.filter(row=>row.code===machineId.value) : machineMatches;
+     update(model,selectedMachines.map(row=>row.model).filter(value=>allowedModels.has(value)));
+     if (machineId?.value && model.options.length===2) model.selectedIndex=1;
     }
     category.addEventListener('change',filter);
     machine.addEventListener('change',filter);
+    machineId?.addEventListener('change',filter);
     filter();
    }
   })();
