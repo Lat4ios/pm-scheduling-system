@@ -2786,24 +2786,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 auditAction($data, $currentUser, 'RESUBMIT_RETURNED_PM', $reference.' correction completion log sheet submitted for QA re-approval.');
                 setFlash('Correction completion log sheet submitted. Pending QA re-approval.');
             } elseif ($review || $qaRules[$dueDate < date('Y-m-d') ? 'overdue' : 'on_schedule']) {
-                if ($review || $qaRules['callback']) {
                 $data['qa_reviews'][$key] = [
-                        'submission_id' => bin2hex(random_bytes(16)),
-                        'status' => 'pending',
-                        'due_date' => $dueDate,
-                        'log' => $log,
-                    ];
-                    auditAction($data, $currentUser, 'SUBMIT_PM_FOR_QA', $reference.' submitted for QA approval.');
-                    setFlash('PM log sheet submitted. Pending QA approval.');
-                } else {
-                    $data['logs'][] = $log;
-                    auditAction($data, $currentUser, 'COMPLETE_PM', $reference.' PM marked complete with '.count($checklist).' checklist item(s).');
-                    setFlash('PM completion recorded under '.$currentUser['name'].'.');
-                }
+                    'submission_id' => bin2hex(random_bytes(16)),
+                    'status' => 'pending',
+                    'due_date' => $dueDate,
+                    'log' => $log,
+                ];
+                auditAction($data, $currentUser, 'SUBMIT_PM_FOR_QA', $reference.' submitted for QA approval.');
+                setFlash('PM log sheet submitted. Pending QA approval.');
             } else {
-                $callbackNumber = applyCallback($data['logs'][$recordIndex], $submission);
-                auditAction($data, $currentUser, 'PM_CALLBACK', $reference.', callback '.$callbackNumber.': '.$callbackAction);
-                setFlash('Callback correction saved.');
+                $data['logs'][] = $log;
+                auditAction($data, $currentUser, 'COMPLETE_PM', $reference.' PM marked complete with '.count($checklist).' checklist item(s).');
+                setFlash('PM completion recorded under '.$currentUser['name'].'.');
             }
             saveData($data);
         }
@@ -2844,16 +2838,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'created_at'=>date('c'),
             ];
             $reference = $submission['equipment_code'].', '.$submission['year'].' WW'.$recordWeek;
-            $data['qa_reviews'][$key] = [
-                'type'=>'callback',
-                'submission_id'=>bin2hex(random_bytes(16)),
-                // A callback is work to be corrected by maintenance first.
-                // After Mark Complete it transitions to pending QA approval.
-                'status'=>'returned',
-                'log'=>$submission,
-            ];
-            auditAction($data, $currentUser, 'SUBMIT_CALLBACK_FOR_MAINTENANCE', $reference.' callback assigned for maintenance completion.');
-            setFlash('Callback assigned for maintenance. It is now available in Priority Callback Tasks.');
+            if ($review || $qaRules['callback']) {
+                $data['qa_reviews'][$key] = [
+                    'type'=>'callback',
+                    'submission_id'=>bin2hex(random_bytes(16)),
+                    // A callback is work to be corrected by maintenance first.
+                    // After Mark Complete it transitions to pending QA approval.
+                    'status'=>'returned',
+                    'log'=>$submission,
+                ];
+                auditAction($data, $currentUser, 'SUBMIT_CALLBACK_FOR_MAINTENANCE', $reference.' callback assigned for maintenance completion.');
+                setFlash('Callback assigned for maintenance. It is now available in Priority Callback Tasks.');
+            } else {
+                $callbackNumber = applyCallback($data['logs'][$recordIndex], $submission);
+                auditAction($data, $currentUser, 'PM_CALLBACK', $reference.', callback '.$callbackNumber.': '.$callbackAction);
+                setFlash('Callback correction saved.');
+            }
             saveData($data);
         }
         header('Location: '.$_SERVER['PHP_SELF'].'?view=records&equipment_id='.$equipmentId.'&record_ww='.$recordWeek.'&year='.$calendarYear); exit;
