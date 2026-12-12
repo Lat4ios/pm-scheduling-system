@@ -4182,7 +4182,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 .about-steps li::marker{color:var(--navy);font-weight:700}
 .about-steps strong{display:block;margin-bottom:4px}
 .about-steps p{color:#544748}
-.about-qa{margin-top:16px!important;padding-top:12px;border-top:1px solid #ebdfdf}
+
 @media(max-width:600px){.about-steps{grid-template-columns:1fr}.about-details div{grid-template-columns:1fr;gap:4px}}
 .app-sidebar .sidebar-links a{display:flex;align-items:center;gap:11px;min-width:0}
 .nav-icon{width:19px;height:19px;flex:0 0 19px}
@@ -4936,7 +4936,27 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <h2 id="about-heading">About</h2>
  <section class="panel about-card" aria-labelledby="about-system">
   <h3 id="about-system">Preventive Maintenance Electronic System</h3>
-  <p>e‑PM helps Equipment Engineering plan preventive maintenance, use standard equipment checklists, and keep a traceable record of PM completion and follow-up.</p>
+  <p>e‑PM gives Equipment Engineering one place to plan preventive maintenance, carry out standard checks, follow up on findings, and review maintenance performance. Maintenance personnel can see what work is due and record the results against the correct equipment. Engineering and management can use the records and KPI views to track progress and identify recurring issues.</p>
+ </section>
+ <section class="panel about-card" aria-labelledby="about-workflow">
+  <h3 id="about-workflow">How e‑PM Works</h3>
+  <ol class="about-steps">
+   <li><strong>Plan the work</strong><p>Use Manage Schedule to see when each machine is due. Check the Dashboard for due and overdue work.</p></li>
+   <li><strong>Perform and record PM</strong><p>Open the procedure for the machine model, complete the checklist for the scheduled frequency, and record the results.</p></li>
+   <li><strong>Follow up on findings</strong><p>Review items marked NG in PM NG Findings. Open the related record and document corrective work in Callback when applicable.</p></li>
+   <li><strong>Review completed work</strong><p>Find finalized log sheets in Completed PM Records and use PM KPI to review performance over time.</p></li>
+  </ol>
+ </section>
+ <section class="panel about-card" aria-labelledby="about-features">
+  <h3 id="about-features">Key Features</h3>
+  <ul class="about-steps">
+   <li><strong>Automatic email notifications</strong><p>When email is configured, reminders run at 8:00 a.m. India time for approved users who have a valid email address and notifications enabled. Reminders are scheduled 7 days and 2 days before the due date, then daily from the due date until closure.</p></li>
+   <li><strong>Equipment information and station access</strong><p>Look up machine IDs, models, categories, and stations in Equipment / Aux Information. Engineers work with equipment in their approved stations.</p></li>
+   <li><strong>Model-based checklists and procedures</strong><p>Machine IDs with the same model can share a checklist and procedure. Users can open or download the procedure PDF for reference.</p></li>
+   <li><strong>Completed PM history</strong><p>Filter finalized records by workweek or equipment and print or save individual log sheets as PDFs.</p></li>
+   <li><strong>PM KPI trends and goals</strong><p>Review callback, overdue, and completion rates. Filter by frequency and workweek, choose a trend period, and compare results with entered goals. The details below the chart follow the selected filters.</p></li>
+   <li><strong>User Manual</strong><p>Open uploaded system guides from the User Manual tab for help using e‑PM.</p></li>
+  </ul>
  </section>
  <section class="panel about-card" aria-labelledby="about-details-heading">
   <h3 id="about-details-heading">System Details</h3>
@@ -4946,17 +4966,6 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
    <div><dt>Version</dt><dd>1.0</dd></div>
    <div><dt>Support</dt><dd>Equipment Engineering</dd></div>
   </dl>
- </section>
- <section class="panel about-card" aria-labelledby="about-workflow">
-  <h3 id="about-workflow">How e‑PM Works</h3>
-  <ol class="about-steps">
-   <li><strong>Plan and track PM</strong><p>Use PM Schedule for the annual and monthly calendar. The Dashboard shows due work and callbacks. Users with notifications enabled receive due-date reminders when email is configured.</p></li>
-   <li><strong>Perform and record PM</strong><p>Follow the uploaded Procedure and complete the checklist for the machine’s model and PM frequency. Record the results and any findings.</p></li>
-   <li><strong>Review and close</strong><p>Where QA approval is required, QA approves closure or returns the task with remarks. Maintenance records the correction and resubmits it.</p></li>
-   <li><strong>Review records and performance</strong><p>Use Completed PM Records to review and print finalized work. Authorized users can track overdue PMs and callbacks in PM KPI.</p></li>
-  </ol>
-  <?php $activeQaRules = array_intersect_key($qaRuleLabels, array_filter($qaRules)); ?>
-  <p class="about-qa"><strong>Current QA settings</strong> <?=e($activeQaRules ? 'Approval required for '.implode(', ', $activeQaRules).'.' : 'No QA approval conditions are selected for new submissions.')?></p>
  </section>
 </section>
 <?php elseif($view==='configuration' && $isAdministrator):?>
