@@ -3670,7 +3670,7 @@ $currentWeek=$calendarYear===$currentIsoYear ? (int)date('W') : 0;
 $selectedWeek=max(1,min($weekCount,(int)($_GET['ww']??($calendarYear<$currentIsoYear?$weekCount:$currentWeek))));
 $requestedView=(string)($_GET['view']??'dashboard');
 $canConfigure = $isAdministrator;
-$availableViews = ['manage', 'profile', 'records', 'completed', 'procedure'];
+$availableViews = ['manage', 'profile', 'records', 'completed', 'procedure', 'about'];
 if ($canManageMachines) $availableViews = array_merge($availableViews, ['aux', 'checklists', 'kpi']);
 if ($isAdministrator) $availableViews = array_merge($availableViews, ['admin', 'configuration']);
 $view = in_array($requestedView, $availableViews, true) ? $requestedView : 'dashboard';
@@ -4024,6 +4024,22 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  .monthly-schedule .freq{width:14px;height:14px;font-size:8px}
  .monthly-schedule .daily-count td,.monthly-schedule .daily-count th{position:static}
 }
+.about-page{max-width:1040px;margin:0 auto;display:grid;gap:16px}
+.about-page h2{margin:0;color:var(--navy);font-size:clamp(24px,3vw,32px)}
+.about-page .about-card{margin:0;padding:clamp(16px,3vw,26px);border:1px solid #e4d7d7}
+.about-page h3{margin:0 0 12px;color:var(--navy);font-size:clamp(18px,2.2vw,24px)}
+.about-page p{margin:0;line-height:1.55}
+.about-details{margin:0}
+.about-details div{display:grid;grid-template-columns:minmax(145px,1fr) 3fr;gap:18px;padding:11px 0;border-bottom:1px solid #ebdfdf}
+.about-details div:last-child{border-bottom:0;padding-bottom:0}
+.about-details dt{font-weight:700;color:var(--navy)}
+.about-details dd{margin:0}
+.about-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px;padding-left:24px;margin:0}
+.about-steps li::marker{color:var(--navy);font-weight:700}
+.about-steps strong{display:block;margin-bottom:4px}
+.about-steps p{color:#544748}
+.about-qa{margin-top:16px!important;padding-top:12px;border-top:1px solid #ebdfdf}
+@media(max-width:600px){.about-steps{grid-template-columns:1fr}.about-details div{grid-template-columns:1fr;gap:4px}}
 </style></head><body>
 <?php if(!$currentUser):?>
 <main class="login-page"><section class="login-card"><div class="brand-lockup"><div class="brand-name">KAYNES<span>SEMICON</span></div></div><h1>🔐 Preventive Maintenance Electronic System</h1><?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?><form method="post"><input type="hidden" name="action" value="login"><label class="field">Employee No.<input name="employee_no" placeholder="Enter employee number" autocomplete="username" required autofocus></label><label class="field">Password<input type="password" name="password" placeholder="Enter password" autocomplete="current-password" required></label><button class="login-submit">Log In</button></form><div class="signup-area"><p>New personnel requiring access?</p><button type="button" onclick="openSignup()">Sign Up for Approval</button></div></section></main>
@@ -4032,7 +4048,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </body></html><?php exit; endif;?>
 <aside class="app-sidebar">
 <?php if($currentUser):?><div class="sidebar-user"><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div></div><?php endif;?>
-<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><?=$canManageMachines?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>">Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin">Admin Approval</a><?php endif;?><?php if($canManageMachines):?><a class="<?=$view==='aux'?'active':''?>" href="?view=aux">Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists">PM Checklists</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><?php endif;?><?php if($isAdministrator):?><a href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a></nav>
+<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><?=$canManageMachines?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>">Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin">Admin Approval</a><?php endif;?><?php if($canManageMachines):?><a class="<?=$view==='aux'?'active':''?>" href="?view=aux">Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists">PM Checklists</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><?php endif;?><?php if($isAdministrator):?><a href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a><a class="<?=$view==='about'?'active':''?>" <?=$view==='about'?'aria-current="page"':''?> href="?view=about&amp;year=<?=$calendarYear?>">About</a></nav>
 <div class="sidebar-logout"><?php if($currentUser):?><form method="post"><input type="hidden" name="action" value="logout"><button class="btn">Log Out</button></form><?php endif;?></div>
 </aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
@@ -4526,6 +4542,34 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   </script>
  </div>
  <?php endif; ?>
+</section>
+<?php elseif($view==='about'):?>
+<section class="about-page" aria-labelledby="about-heading">
+ <h2 id="about-heading">About</h2>
+ <section class="panel about-card" aria-labelledby="about-system">
+  <h3 id="about-system">Preventive Maintenance Electronic System</h3>
+  <p>e‑PM helps Equipment Engineering plan preventive maintenance, use standard equipment checklists, and keep a traceable record of PM completion and follow-up.</p>
+ </section>
+ <section class="panel about-card" aria-labelledby="about-details-heading">
+  <h3 id="about-details-heading">System Details</h3>
+  <dl class="about-details">
+   <div><dt>System owner</dt><dd>Equipment Engineering</dd></div>
+   <div><dt>Developed by</dt><dd>John Rhyan R. Llamas</dd></div>
+   <div><dt>Version</dt><dd>1.0</dd></div>
+   <div><dt>Support</dt><dd>Equipment Engineering</dd></div>
+  </dl>
+ </section>
+ <section class="panel about-card" aria-labelledby="about-workflow">
+  <h3 id="about-workflow">How e‑PM Works</h3>
+  <ol class="about-steps">
+   <li><strong>Plan and track PM</strong><p>Use PM Schedule for the annual and monthly calendar. The Dashboard shows due work and callbacks. Users with notifications enabled receive due-date reminders when email is configured.</p></li>
+   <li><strong>Perform and record PM</strong><p>Follow the uploaded Procedure and complete the checklist for the machine’s model and PM frequency. Record the results and any findings.</p></li>
+   <li><strong>Review and close</strong><p>Where QA approval is required, QA approves closure or returns the task with remarks. Maintenance records the correction and resubmits it.</p></li>
+   <li><strong>Review records and performance</strong><p>Use Completed PM Records to review and print finalized work. Authorized users can track overdue PMs and callbacks in PM KPI.</p></li>
+  </ol>
+  <?php $activeQaRules = array_intersect_key($qaRuleLabels, array_filter($qaRules)); ?>
+  <p class="about-qa"><strong>Current QA settings</strong> <?=e($activeQaRules ? 'Approval required for '.implode(', ', $activeQaRules).'.' : 'No QA approval conditions are selected for new submissions.')?></p>
+ </section>
 </section>
 <?php elseif($view==='configuration' && $isAdministrator):?>
 <section class="panel" style="margin-top:16px" id="qa-settings">
