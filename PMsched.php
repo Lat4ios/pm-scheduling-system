@@ -471,6 +471,35 @@ function findChecklistTemplate(array $data, string $machineId): ?array {
     return $modelNumber==='' ? null : findChecklistTemplateByModel($data,$modelNumber);
 }
 
+function renderMissingPmChecklist(array $data, array $latestChecklists, array $log, string $machineId): void {
+    $frequency = (string)($log['frequency'] ?? '');
+    $key = (int)($log['equipment_id'] ?? 0).':'.$frequency;
+    $recent = $latestChecklists[$key] ?? null;
+    if ($recent) {
+        $items = array_column($recent['checklist'], 'item');
+        $source = 'Most recent log sheet for this machine and frequency ('.$recent['year'].' WW'.sprintf('%02d',$recent['week']).').';
+    } else {
+        $template = findChecklistTemplate($data, $machineId);
+        $items = array_column(array_filter($template['items'] ?? [], fn($item) =>
+            checklistItemAppliesToFrequency($item['frequencies'] ?? [], $frequency)), 'check_item');
+        $source = 'Current checklist template for this machine and frequency.';
+    }
+    ?>
+    <p>This completion has no saved checklist results.</p>
+    <?php if ($items): ?>
+    <h4>Reference Checklist</h4>
+    <p><?=e($source)?></p>
+    <table class="due-table record-checklist">
+     <thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead>
+     <tbody>
+      <?php foreach ($items as $index => $item): ?>
+      <tr><td><?=$index+1?></td><td><?=e((string)$item)?></td><td></td><td></td></tr>
+      <?php endforeach; ?>
+     </tbody>
+    </table>
+    <?php endif;
+}
+
 function advanceToPreviousScheduleDay(DateTimeImmutable $date): DateTimeImmutable {
     $weekday=(int)$date->format('N');
     // Saturday is an allowed PM day. Only Sunday advances to Saturday.
@@ -4003,6 +4032,23 @@ $dueThisWeek=count($dueItems);
 $selectedOverdue=count(array_filter($dueItems,fn($item)=>empty($item['overdue_override']) && $item['due_date']<date('Y-m-d')));
 $selectedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$selectedWeek);
 $selectedWeekEnd=$selectedWeekStart->modify('+6 days');
+$latestChecklists = [];
+if (in_array($view, ['completed', 'records'], true)) {
+    foreach ($data['logs'] as $historicalLog) {
+        if (empty($historicalLog['checklist']) || !is_array($historicalLog['checklist'])) continue;
+        $key = (int)($historicalLog['equipment_id'] ?? 0).':'.(string)($historicalLog['frequency'] ?? '');
+        $workDate = (string)($historicalLog['completed_on'] ?? '');
+        $createdAt = (string)($historicalLog['created_at'] ?? '');
+        $sortKey = [$workDate, $createdAt];
+        if (isset($latestChecklists[$key]) && $sortKey <= $latestChecklists[$key]['sort_key']) continue;
+        $latestChecklists[$key] = [
+            'checklist' => $historicalLog['checklist'],
+            'year' => (int)($historicalLog['year'] ?? APP_YEAR),
+            'week' => (int)($historicalLog['week'] ?? 0),
+            'sort_key' => $sortKey,
+        ];
+    }
+}
 // Finalized PM logs for the selected calendar year.
 // QA submissions still awaiting review live in qa_reviews and are intentionally excluded.
 if ($view === 'completed') {
@@ -4315,7 +4361,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   <div class="record-meta"><div><b>Machine</b><br><?=e($completedItem['name'])?></div><div><b>Equipment ID</b><br><?=e($completedItem['code'])?></div><div><b>PM Work Date</b><br><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($completedLog['frequency']??'')).' – '.frequencyName((string)($completedLog['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($completedLog['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($completedLog['created_at'])?date('d/m/Y H:i:s',strtotime($completedLog['created_at'])):'—')?></div><div><b>Reference Document #</b><br><?=e((string)($completedLog['work_order']??'FF ASM 10'))?></div><div><b>Overall Remarks</b><br><?=e((string)($completedLog['remarks']??'—'))?></div></div>
   <div class="record-meta"><div><b>Scheduled Due Date</b><br><?=e($completedItem['scheduled_due_date'] !== '' ? date('d/m/Y', strtotime($completedItem['scheduled_due_date'])) : '—')?></div></div>
   <?php if(is_array($completedQa)):?><div class="record-meta"><div><b>QA Approved By</b><br><?=e((string)($completedQa['reviewer']??'—'))?></div><div><b>QA Approval Date (IST)</b><br><?=e(!empty($completedQa['reviewed_at'])?date('d/m/Y H:i:s',strtotime($completedQa['reviewed_at'])):'—')?></div><div><b>QA Remarks</b><br><?=e((string)($completedQa['comment']??'—'))?></div></div><?php endif;?>
-  <?php if($completedChecklist):?><h4>Completed Checklist</h4><table class="record-checklist"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedChecklist as $completedCheck):?><tr><td><?=e((string)($completedCheck['no']??''))?></td><td><?=e((string)($completedCheck['item']??''))?></td><td><?=e((string)($completedCheck['result']??''))?></td><td><?=e((string)($completedCheck['remarks']??''))?></td></tr><?php endforeach;?></tbody></table><?php else:?><p>No equipment checklist was configured for this completion.</p><?php endif;?>
+  <?php if($completedChecklist):?><h4>Completed Checklist</h4><table class="record-checklist"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedChecklist as $completedCheck):?><tr><td><?=e((string)($completedCheck['no']??''))?></td><td><?=e((string)($completedCheck['item']??''))?></td><td><?=e((string)($completedCheck['result']??''))?></td><td><?=e((string)($completedCheck['remarks']??''))?></td></tr><?php endforeach;?></tbody></table><?php else: renderMissingPmChecklist($data, $latestChecklists, $completedLog, $completedItem['code']); endif;?>
   <?php $completedHistory=is_array($completedLog['callback_history']??null)?$completedLog['callback_history']:[];if($completedHistory):?><h4>Callback History</h4><table><thead><tr><th>Callback</th><th>Date and Time</th><th>Updated By</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedHistory as $completedCallback):?><tr><td>#<?=e((string)($completedCallback['callback_no']??''))?></td><td><?=e(!empty($completedCallback['updated_at'])?date('d/m/Y H:i:s',strtotime($completedCallback['updated_at'])):'—')?></td><td><?=e((string)($completedCallback['updated_by']??'—'))?></td><td><?=e((string)($completedCallback['action_remarks']??'—'))?></td></tr><?php endforeach;?></tbody></table><?php endif;?>
  </article>
  <?php endforeach;?>
@@ -4483,7 +4529,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
    </div>
    <?php endif; ?>
    <?php if($checklist):?><h4>Completed Checklist</h4><div class="table-wrap" style="max-height:none"><table class="due-table record-checklist" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($checklist as $check):?><tr><td><?=e((string)($check['no']??''))?></td><td><b><?=e((string)($check['item']??''))?></b></td><td><span class="badge <?=($check['result']??'')==='NG'?'status-due':'status-done'?>"><?=e((string)($check['result']??''))?></span></td><td style="white-space:normal;min-width:220px"><?=e((string)($check['remarks']??''))?></td></tr><?php endforeach;?></tbody></table></div>
-   <?php else:?><p><i>This completion was recorded without an equipment checklist.</i></p><?php endif;?>
+   <?php else: renderMissingPmChecklist($data, $latestChecklists, $log, $recordEquipment['code']); endif;?>
    <?php $callbackHistory=is_array($log['callback_history']??null)?$log['callback_history']:[];if($callbackHistory):?><h4>Callback History</h4><div class="table-wrap" style="max-height:none"><table class="due-table" style="min-width:700px"><thead><tr><th>Callback</th><th>Date and Time (IST)</th><th>Updated By</th><th>Action Performed / Remarks</th></tr></thead><tbody><?php foreach($callbackHistory as $callback):?><tr><td>#<?=e((string)($callback['callback_no']??''))?></td><td><?=e(!empty($callback['updated_at'])?date('d/m/Y H:i:s',strtotime($callback['updated_at'])):'—')?></td><td><?=e((string)($callback['updated_by']??'—'))?></td><td style="white-space:normal;min-width:300px"><?=e((string)($callback['action_remarks']??'—'))?>
    <?php if (isset($callback['qa_approval'])): $callbackQa=$callback['qa_approval']; ?>
    <br><b>QA approved by</b> <?=e($callbackQa['reviewer'])?> · <?=e(date('d/m/Y H:i:s',strtotime($callbackQa['reviewed_at'])))?> IST
