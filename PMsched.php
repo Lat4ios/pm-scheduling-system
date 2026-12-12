@@ -471,37 +471,6 @@ function findChecklistTemplate(array $data, string $machineId): ?array {
     return $modelNumber==='' ? null : findChecklistTemplateByModel($data,$modelNumber);
 }
 
-function renderMissingPmChecklist(array $data, array $latestChecklists, array $log, string $machineId, bool $hasCompletion = true): void {
-    $frequency = (string)($log['frequency'] ?? '');
-    $key = (int)($log['equipment_id'] ?? 0).':'.$frequency;
-    $recent = $latestChecklists[$key] ?? null;
-    if ($recent) {
-        $items = array_column($recent['checklist'], 'item');
-        $source = 'Most recent log sheet for this machine and frequency ('.$recent['year'].' WW'.sprintf('%02d',$recent['week']).').';
-    } else {
-        $template = findChecklistTemplate($data, $machineId);
-        $items = array_column(array_filter($template['items'] ?? [], fn($item) =>
-            checklistItemAppliesToFrequency($item['frequencies'] ?? [], $frequency)), 'check_item');
-        $source = 'Current checklist template for this machine and frequency.';
-    }
-    ?>
-    <?php if ($hasCompletion): ?><p>This completion has no saved checklist results.</p><?php endif; ?>
-    <?php if ($items): ?>
-    <h4>Reference Checklist</h4>
-    <p><?=e($source)?></p>
-    <table class="due-table record-checklist">
-     <thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead>
-     <tbody>
-      <?php foreach ($items as $index => $item): ?>
-      <tr><td><?=$index+1?></td><td><?=e((string)$item)?></td><td></td><td></td></tr>
-      <?php endforeach; ?>
-     </tbody>
-    </table>
-    <?php else: ?>
-    <p>No reference checklist is available for this machine and frequency.</p>
-    <?php endif;
-}
-
 function advanceToPreviousScheduleDay(DateTimeImmutable $date): DateTimeImmutable {
     $weekday=(int)$date->format('N');
     // Saturday is an allowed PM day. Only Sunday advances to Saturday.
@@ -629,7 +598,6 @@ function sendDueEmailNotifications(array &$data, bool $force=false): array {
                 if ($frequency==='' || $dueDate==='' || !preg_match('/^\d{4}-\d{2}-\d{2}$/',$dueDate)) continue;
                 if (isset($completed[$year.'|'.$equipmentId.'|'.$week])) continue;
                 $daysRemaining=(int)$todayDate->diff(new DateTimeImmutable($dueDate))->format('%r%a');
-                if (hasPmOverdueOverride($year, $week, $dueDate, $today)) continue;
                 $stage=max(-1,$daysRemaining);
                 if (!isset($stages[$stage])) continue;
                 $taskKey=$year.'|'.$equipmentId.'|'.$dueDate.'|'.$stage;
@@ -1961,8 +1929,6 @@ function pmApiMachinePayload(array $data, int $year, string $today): array {
                 $status = 'QA_APPROVAL';
             } elseif (($review['status'] ?? '') === 'returned') {
                 $status = 'QA_RETURNED';
-            } elseif (hasPmOverdueOverride($year, $week, $dueDate, $today)) {
-                $status = 'OVERDUE_EXEMPT';
             } elseif ($dueDate < $today) {
                 $status = 'OVERDUE';
             } elseif ($dueDate === $today) {
@@ -1989,14 +1955,14 @@ function pmApiMachinePayload(array $data, int $year, string $today): array {
             ];
         }
 
-        $priority = ['CALLBACK'=>1, 'QA_APPROVAL'=>2, 'QA_RETURNED'=>3, 'OVERDUE'=>4, 'DUE_TODAY'=>5, 'UPCOMING'=>6, 'OVERDUE_EXEMPT'=>7, 'COMPLETED'=>8];
+        $priority = ['CALLBACK'=>1, 'QA_APPROVAL'=>2, 'QA_RETURNED'=>3, 'OVERDUE'=>4, 'DUE_TODAY'=>5, 'UPCOMING'=>6, 'COMPLETED'=>7];
         $outstanding = array_values(array_filter($tasks, fn($task) => $task['status'] !== 'COMPLETED'));
         usort($outstanding, function($a, $b) use ($priority) {
             $rank = ($priority[$a['status']] ?? 99) <=> ($priority[$b['status']] ?? 99);
             return $rank !== 0 ? $rank : strcmp($a['due_date'], $b['due_date']);
         });
         $currentStatus = $outstanding[0]['status'] ?? (count($tasks) ? 'COMPLETED' : 'NO_SCHEDULE');
-        $counts = array_fill_keys(['CALLBACK','QA_APPROVAL','QA_RETURNED','OVERDUE','DUE_TODAY','UPCOMING','OVERDUE_EXEMPT','COMPLETED'], 0);
+        $counts = array_fill_keys(['CALLBACK','QA_APPROVAL','QA_RETURNED','OVERDUE','DUE_TODAY','UPCOMING','COMPLETED'], 0);
         foreach ($tasks as $task) $counts[$task['status']]++;
         $machines[] = [
             'machine_id' => $machineId,
@@ -2031,7 +1997,7 @@ function pmApiMachinePayload(array $data, int $year, string $today): array {
             'location'=>(string)$values[6], 'model_number'=>(string)$values[7],
             'manufacturing_date'=>(string)$values[8], 'status'=>'NO_SCHEDULE',
             'next_due_date'=>null,
-            'status_counts'=>['CALLBACK'=>0,'QA_APPROVAL'=>0,'QA_RETURNED'=>0,'OVERDUE'=>0,'DUE_TODAY'=>0,'UPCOMING'=>0,'OVERDUE_EXEMPT'=>0,'COMPLETED'=>0],
+            'status_counts'=>['CALLBACK'=>0,'QA_APPROVAL'=>0,'QA_RETURNED'=>0,'OVERDUE'=>0,'DUE_TODAY'=>0,'UPCOMING'=>0,'COMPLETED'=>0],
             'pm_tasks'=>[],
         ];
     }
@@ -2096,12 +2062,6 @@ function serveMachineApi(array $data): void {
     header('X-Content-Type-Options: nosniff');
     echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
-}
-
-// Historical reporting override for the 2026 schedule. These occurrences
-// remain scheduled and require an actual log to count as completed.
-function hasPmOverdueOverride(int $year, int $week, string $dueDate, string $today): bool {
-    return $year === 2026 && $week >= 1 && $week <= 49 && $dueDate !== '' && $dueDate < $today;
 }
 
 function pmScheduleOccurrence(array $eq, int $year, int $week): array {
@@ -2919,7 +2879,7 @@ $isAdministrator = $currentUser !== null && isApprovedAdministrator($currentUser
 $isEngineer = $currentUser !== null && isStationEngineer($currentUser);
 $canManageMachines = $isAdministrator || $isEngineer;
 $isExecutive = ($currentUser['status'] ?? '') === 'approved'
-    && ($currentUser['designation'] ?? '') === 'Executive / Managers';
+    && preg_match('~^\s*executives?\s*/\s*managers?\s*$~iu', (string)($currentUser['designation'] ?? '')) === 1;
 $canViewMaintenanceLibrary = $canManageMachines || $isExecutive;
 $engineerStations = $isEngineer
     ? array_intersect(USER_STATIONS, array_filter((array)($currentUser['stations'] ?? []), 'is_string'))
@@ -3841,13 +3801,10 @@ $view = in_array($requestedView, $availableViews, true) ? $requestedView : 'dash
 $scheduled=$done=$overdue=0;
 foreach ($calendarMachines as $eq) foreach ($eq['schedule'] as $i=>$f) if ($f!=='') {
     $scheduled++; $key=$eq['id'].'-'.($i+1);
-    if (isset($completed[$key])) $done++; elseif (!empty($eq['due_dates'][$i]) && $eq['due_dates'][$i]<date('Y-m-d')
-        && !hasPmOverdueOverride($calendarYear, $i+1, $eq['due_dates'][$i], date('Y-m-d'))) $overdue++;
+    if (isset($completed[$key])) $done++; elseif (!empty($eq['due_dates'][$i]) && $eq['due_dates'][$i]<date('Y-m-d')) $overdue++;
 }
 if ($view === 'kpi') {
     $kpiMetrics = ['callback'=>['Callback rate','#ae5b08'], 'overdue'=>['Overdue rate','#b3242d'], 'completion'=>['Completion rate','#16814d']];
-    $kpiActualMetrics = $kpiMetrics;
-    $kpiMetrics['simulation'] = ['Simulated completion rate','#176d76'];
     $kpiFrequencies = ['W'=>'Weekly', 'M'=>'Monthly', 'Q'=>'Quarterly', 'H'=>'Semi-annual', 'A'=>'Annual'];
     $kpiPeriods = ['weekly'=>'Weekly', 'monthly'=>'Monthly', 'quarterly'=>'Quarterly', 'yearly'=>'Yearly'];
     $kpiFrequency = (string)($_GET['kpi_frequency'] ?? '');
@@ -3858,7 +3815,7 @@ if ($view === 'kpi') {
     if (!isset($kpiPeriods[$kpiTrendPeriod])) $kpiTrendPeriod = 'monthly';
     $kpiMetric = (string)($_GET['kpi_metric'] ?? 'all');
     if (!isset($kpiMetrics[$kpiMetric])) $kpiMetric = 'all';
-    $kpiShown = $kpiMetric === 'all' ? $kpiActualMetrics : [$kpiMetric=>$kpiMetrics[$kpiMetric]];
+    $kpiShown = $kpiMetric === 'all' ? $kpiMetrics : [$kpiMetric=>$kpiMetrics[$kpiMetric]];
     $kpiGoals = [];
     foreach ($kpiMetrics as $metric => $definition) {
         $rawGoal = $_GET['kpi_goal_'.$metric] ?? '';
@@ -3879,7 +3836,7 @@ if ($view === 'kpi') {
         }
     }
 
-    $kpiEmpty = ['eligible'=>0, 'completion'=>0, 'overdue'=>0, 'callback'=>0, 'simulation'=>0];
+    $kpiEmpty = ['eligible'=>0, 'completion'=>0, 'overdue'=>0, 'callback'=>0];
     $kpiTotals = $kpiEmpty;
     $kpiBuckets = $kpiOverdueItems = $kpiCallbackItems = $kpiCompletionItems = [];
     foreach ($calendarMachines as $eq) {
@@ -3899,11 +3856,9 @@ if ($view === 'kpi') {
             $kpiBuckets[$bucket] ??= $kpiEmpty;
             $kpiBuckets[$bucket]['eligible']++;
             $kpiTotals['eligible']++;
-            $kpiBuckets[$bucket]['simulation']++;
-            $kpiTotals['simulation']++;
             $row = ['id'=>(int)$eq['id'], 'name'=>$eq['name'], 'code'=>$eq['code'], 'week'=>$week, 'due_date'=>$dueDate, 'frequency'=>$frequency];
             if (!$log) {
-                if ($dueDate < $kpiToday && !hasPmOverdueOverride($calendarYear, $week, $dueDate, $kpiToday)) {
+                if ($dueDate < $kpiToday) {
                     $kpiBuckets[$bucket]['overdue']++;
                     $kpiTotals['overdue']++;
                     $kpiOverdueItems[] = $row;
@@ -3918,10 +3873,6 @@ if ($view === 'kpi') {
             if (!$callbackHistory && !$activeCallback) continue;
             $kpiBuckets[$bucket]['callback']++;
             $kpiTotals['callback']++;
-            if ($calendarYear === 2026 && str_starts_with($dueDate, '2026-11-')) {
-                $kpiBuckets[$bucket]['simulation']--;
-                $kpiTotals['simulation']--;
-            }
             foreach ($callbackHistory as $callback) {
                 $kpiCallbackItems[] = $row + [
                     'callback_no'=>'#'.(int)($callback['callback_no'] ?? 0), 'updated_at'=>(string)($callback['updated_at'] ?? ''),
@@ -4032,33 +3983,15 @@ foreach ($calendarMachines as $eq) {
         'id'=>$eq['id'], 'name'=>$eq['name'], 'code'=>$eq['code'],
         'frequency'=>$frequency, 'completed'=>false,
         'due_date'=>$dueDate, 'week'=>$selectedWeek,
-        'overdue_override'=>hasPmOverdueOverride($calendarYear, $selectedWeek, $dueDate, date('Y-m-d')),
         'qa_review'=>$data['qa_reviews'][$calendarYear.'-'.$eq['id'].'-'.$selectedWeek]??null
     ];
 }
 // Priority correction items are intentionally rendered only in their dedicated table.
 usort($dueItems,fn($a,$b)=>strcmp($a['due_date'],$b['due_date']));
 $dueThisWeek=count($dueItems);
-$selectedOverdue=count(array_filter($dueItems,fn($item)=>empty($item['overdue_override']) && $item['due_date']<date('Y-m-d')));
+$selectedOverdue=count(array_filter($dueItems,fn($item)=>$item['due_date']<date('Y-m-d')));
 $selectedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$selectedWeek);
 $selectedWeekEnd=$selectedWeekStart->modify('+6 days');
-$latestChecklists = [];
-if (in_array($view, ['completed', 'records'], true)) {
-    foreach ($data['logs'] as $historicalLog) {
-        if (empty($historicalLog['checklist']) || !is_array($historicalLog['checklist'])) continue;
-        $key = (int)($historicalLog['equipment_id'] ?? 0).':'.(string)($historicalLog['frequency'] ?? '');
-        $workDate = (string)($historicalLog['completed_on'] ?? '');
-        $createdAt = (string)($historicalLog['created_at'] ?? '');
-        $sortKey = [$workDate, $createdAt];
-        if (isset($latestChecklists[$key]) && $sortKey <= $latestChecklists[$key]['sort_key']) continue;
-        $latestChecklists[$key] = [
-            'checklist' => $historicalLog['checklist'],
-            'year' => (int)($historicalLog['year'] ?? APP_YEAR),
-            'week' => (int)($historicalLog['week'] ?? 0),
-            'sort_key' => $sortKey,
-        ];
-    }
-}
 // Finalized PM logs for the selected calendar year.
 // QA submissions still awaiting review live in qa_reviews and are intentionally excluded.
 if ($view === 'completed') {
@@ -4068,11 +4001,7 @@ if ($view === 'completed') {
     foreach (($data['logs'] ?? []) as $completedLogIndex => $completedLog) {
         if ((int)($completedLog['year'] ?? APP_YEAR) !== $calendarYear) continue;
         $completedEquipment = $completedEquipmentById[(int)($completedLog['equipment_id'] ?? 0)] ?? null;
-        [, $scheduledDueDate] = $completedEquipment
-            ? pmScheduleOccurrence($completedEquipment, $calendarYear, (int)($completedLog['week'] ?? 0))
-            : ['', ''];
         $completedPmItems[] = [
-            'scheduled_due_date' => $scheduledDueDate,
             'log_index' => (int)$completedLogIndex,
             'log' => $completedLog,
             'name' => (string)($completedEquipment['name'] ?? $completedLog['equipment_code'] ?? 'Machine'),
@@ -4085,32 +4014,10 @@ if ($view === 'completed') {
 $recordEquipmentId=max(0,(int)($_GET['equipment_id']??0));
 $recordWorkWeek=max(0,min($weekCount,(int)($_GET['record_ww']??0)));
 $recordSearchSubmitted=$view==='records' && array_key_exists('equipment_id',$_GET) && array_key_exists('record_ww',$_GET);
-$historicalMissingRecords = [];
-if ($view === 'records' && !$recordSearchSubmitted) {
-    $monthStart = date('Y-m-01');
-    foreach ($calendarMachines as $machine) {
-        for ($week = 1; $week <= $weekCount; $week++) {
-            [$frequency, $dueDate] = pmScheduleOccurrence($machine, $calendarYear, $week);
-            if ($frequency === '' || $dueDate === '' || $dueDate >= $monthStart
-                || isset($completed[$machine['id'].'-'.$week])) continue;
-            $historicalMissingRecords[] = [
-                'id' => (int)$machine['id'],
-                'code' => $machine['code'],
-                'name' => $machine['name'],
-                'week' => $week,
-                'frequency' => $frequency,
-                'due_date' => $dueDate,
-            ];
-        }
-    }
-    usort($historicalMissingRecords, fn($a, $b) =>
-        strcmp($b['due_date'], $a['due_date']) ?: strnatcasecmp($a['code'], $b['code']));
-}
-$recordEquipment=null; $recordLogs=[]; $recordFrequency=''; $recordDueDate='';
+$recordEquipment=null; $recordLogs=[];
 if ($recordEquipmentId>0 && $recordWorkWeek>0) {
     foreach ($calendarMachines as $eq) if ((int)$eq['id']===$recordEquipmentId) { $recordEquipment=$eq; break; }
     if ($recordEquipment) {
-        [$recordFrequency, $recordDueDate] = pmScheduleOccurrence($recordEquipment, $calendarYear, $recordWorkWeek);
         foreach ($data['logs'] as $logIndex=>$log) if ((int)($log['year']??APP_YEAR)===$calendarYear && (int)($log['equipment_id']??0)===$recordEquipmentId && (int)($log['week']??0)===$recordWorkWeek) { $log['_record_index']=$logIndex; $recordLogs[]=$log; }
         usort($recordLogs,fn($a,$b)=>strcmp((string)($b['created_at']??''),(string)($a['created_at']??'')));
     }
@@ -4390,9 +4297,8 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <article class="record-sheet completed-pm-print-source" id="<?=e($completedSheetId)?>" style="display:none">
   <h3><?=e($completedItem['code'])?> — PM Completion Log Sheet</h3><p><?=e($completedItem['name'])?> · <?=e((string)($completedLog['year']??''))?> WW<?=str_pad((string)($completedLog['week']??0),2,'0',STR_PAD_LEFT)?> · <?=e(frequencyName((string)($completedLog['frequency']??'')))?></p>
   <div class="record-meta"><div><b>Machine</b><br><?=e($completedItem['name'])?></div><div><b>Equipment ID</b><br><?=e($completedItem['code'])?></div><div><b>PM Work Date</b><br><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($completedLog['frequency']??'')).' – '.frequencyName((string)($completedLog['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($completedLog['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($completedLog['created_at'])?date('d/m/Y H:i:s',strtotime($completedLog['created_at'])):'—')?></div><div><b>Reference Document #</b><br><?=e((string)($completedLog['work_order']??'FF ASM 10'))?></div><div><b>Overall Remarks</b><br><?=e((string)($completedLog['remarks']??'—'))?></div></div>
-  <div class="record-meta"><div><b>Scheduled Due Date</b><br><?=e($completedItem['scheduled_due_date'] !== '' ? date('d/m/Y', strtotime($completedItem['scheduled_due_date'])) : '—')?></div></div>
   <?php if(is_array($completedQa)):?><div class="record-meta"><div><b>QA Approved By</b><br><?=e((string)($completedQa['reviewer']??'—'))?></div><div><b>QA Approval Date (IST)</b><br><?=e(!empty($completedQa['reviewed_at'])?date('d/m/Y H:i:s',strtotime($completedQa['reviewed_at'])):'—')?></div><div><b>QA Remarks</b><br><?=e((string)($completedQa['comment']??'—'))?></div></div><?php endif;?>
-  <?php if($completedChecklist):?><h4>Completed Checklist</h4><table class="record-checklist"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedChecklist as $completedCheck):?><tr><td><?=e((string)($completedCheck['no']??''))?></td><td><?=e((string)($completedCheck['item']??''))?></td><td><?=e((string)($completedCheck['result']??''))?></td><td><?=e((string)($completedCheck['remarks']??''))?></td></tr><?php endforeach;?></tbody></table><?php else: renderMissingPmChecklist($data, $latestChecklists, $completedLog, $completedItem['code']); endif;?>
+  <?php if($completedChecklist):?><h4>Completed Checklist</h4><table class="record-checklist"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedChecklist as $completedCheck):?><tr><td><?=e((string)($completedCheck['no']??''))?></td><td><?=e((string)($completedCheck['item']??''))?></td><td><?=e((string)($completedCheck['result']??''))?></td><td><?=e((string)($completedCheck['remarks']??''))?></td></tr><?php endforeach;?></tbody></table><?php else:?><p>No equipment checklist was configured for this completion.</p><?php endif;?>
   <?php $completedHistory=is_array($completedLog['callback_history']??null)?$completedLog['callback_history']:[];if($completedHistory):?><h4>Callback History</h4><table><thead><tr><th>Callback</th><th>Date and Time</th><th>Updated By</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedHistory as $completedCallback):?><tr><td>#<?=e((string)($completedCallback['callback_no']??''))?></td><td><?=e(!empty($completedCallback['updated_at'])?date('d/m/Y H:i:s',strtotime($completedCallback['updated_at'])):'—')?></td><td><?=e((string)($completedCallback['updated_by']??'—'))?></td><td><?=e((string)($completedCallback['action_remarks']??'—'))?></td></tr><?php endforeach;?></tbody></table><?php endif;?>
  </article>
  <?php endforeach;?>
@@ -4402,14 +4308,8 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  <div class="toolbar"><div><h2 style="margin:0 0 4px">PM Due List — WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></h2><span><?=e($selectedWeekStart->format('M d'))?>–<?=e($selectedWeekEnd->format('M d, Y'))?></span></div><form method="get" style="margin-left:auto"><input type="hidden" name="view" value="dashboard"><input type="hidden" name="year" value="<?=$calendarYear?>"><select name="ww" onchange="this.form.submit()" aria-label="Select Work Week"><?php for($ww=1;$ww<=$weekCount;$ww++):$wwStart=(new DateTimeImmutable())->setISODate($calendarYear,$ww);?><option value="<?=$ww?>" <?=$ww===$selectedWeek?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?> · <?=e($wwStart->format('M d'))?>–<?=e($wwStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select></form><input id="dueSearch" class="search" placeholder="Search equipment name..."><select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select><button type="button" id="soundAlarmButton" class="btn secondary" onclick="toggleOverdueAlarm()">Due Alarm ON</button></div>
  <div class="table-wrap" style="max-height:none"><table class="due-table" id="dueTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Due Date</th><th>Frequency Level</th><th>Status</th><th>Action</th></tr></thead><tbody>
  <?php if(!$dueItems):?><tr><td colspan="7" style="text-align:center;padding:28px">No PM is scheduled for this week.</td></tr><?php endif;?>
- <?php foreach($dueItems as $i=>$item):$isCallbackTask=!empty($item['is_callback']);$daysRemaining=(int)(new DateTimeImmutable(date('Y-m-d')))->diff(new DateTimeImmutable($item['due_date']))->format('%r%a');$alarmClass=$isCallbackTask?'pm-warning-row':($daysRemaining<=0?'pm-warning-row':($daysRemaining<=2?'pm-upcoming-row':''));$statusText=$isCallbackTask?'Callback':($daysRemaining<0?'Overdue':($daysRemaining===0?'Due Today':($daysRemaining<=2?'Due in '.$daysRemaining.' Day'.($daysRemaining===1?'':'s'):'Scheduled')));$statusClass=$isCallbackTask?'status-warning':($daysRemaining<0?'status-overdue':($daysRemaining<=2?'status-warning':'status-due'));
- if (!empty($item['overdue_override'])) {
-    $alarmClass = '';
-    $statusText = 'Overdue exempt';
-    $statusClass = 'status-due';
- }
- ?>
- <tr class="<?=$alarmClass?>" data-due-alarm="<?=empty($item['overdue_override'])&&$daysRemaining<=0?'1':'0'?>" data-code="<?=e(strtolower($item['code']))?>" data-search="<?=e(strtolower($item['name'].' '.$item['code'].' '.frequencyName($item['frequency']).' '.$item['due_date'].' '.($isCallbackTask?'callback':'')))?>"><td><?=$i+1?></td><td><b><?=e($item['name'])?></b></td><td><?=e($item['code'])?></td><td><b><?=$isCallbackTask?'Callback received '.e((new DateTimeImmutable($item['due_date']))->format('d/m/Y')):e((new DateTimeImmutable($item['due_date']))->format('d/m/Y'))?></b></td><td><span class="badge f-<?=e(frequencyCode($item['frequency']))?>"><?=e(frequencyCode($item['frequency']))?> – <?=e(frequencyName($item['frequency']))?></span></td><td><span class="badge <?=$statusClass?> <?=($daysRemaining>0&&$daysRemaining<=2)?'status-alarm':''?>"><?=e($statusText)?></span><?php if($isCallbackTask && !empty($item['callback_remarks'])):?><br><small><?=e($item['callback_remarks'])?></small><?php endif;?>
+ <?php foreach($dueItems as $i=>$item):$isCallbackTask=!empty($item['is_callback']);$daysRemaining=(int)(new DateTimeImmutable(date('Y-m-d')))->diff(new DateTimeImmutable($item['due_date']))->format('%r%a');$alarmClass=$isCallbackTask?'pm-warning-row':($daysRemaining<=0?'pm-warning-row':($daysRemaining<=2?'pm-upcoming-row':''));$statusText=$isCallbackTask?'Callback':($daysRemaining<0?'Overdue':($daysRemaining===0?'Due Today':($daysRemaining<=2?'Due in '.$daysRemaining.' Day'.($daysRemaining===1?'':'s'):'Scheduled')));$statusClass=$isCallbackTask?'status-warning':($daysRemaining<0?'status-overdue':($daysRemaining<=2?'status-warning':'status-due'));?>
+ <tr class="<?=$alarmClass?>" data-due-alarm="<?=$daysRemaining<=0?'1':'0'?>" data-code="<?=e(strtolower($item['code']))?>" data-search="<?=e(strtolower($item['name'].' '.$item['code'].' '.frequencyName($item['frequency']).' '.$item['due_date'].' '.($isCallbackTask?'callback':'')))?>"><td><?=$i+1?></td><td><b><?=e($item['name'])?></b></td><td><?=e($item['code'])?></td><td><b><?=$isCallbackTask?'Callback received '.e((new DateTimeImmutable($item['due_date']))->format('d/m/Y')):e((new DateTimeImmutable($item['due_date']))->format('d/m/Y'))?></b></td><td><span class="badge f-<?=e(frequencyCode($item['frequency']))?>"><?=e(frequencyCode($item['frequency']))?> – <?=e(frequencyName($item['frequency']))?></span></td><td><span class="badge <?=$statusClass?> <?=($daysRemaining>0&&$daysRemaining<=2)?'status-alarm':''?>"><?=e($statusText)?></span><?php if($isCallbackTask && !empty($item['callback_remarks'])):?><br><small><?=e($item['callback_remarks'])?></small><?php endif;?>
  <?php if(($item['qa_review']['status']??'')==='pending'):?><br><b>Pending QA Re-Approval</b>
  <?php elseif(($item['qa_review']['status']??'')==='returned'):?><br><b>Callback — Action Required</b><br><?=e($item['qa_review']['review']['comment']??'Complete the callback work and resubmit to QA.')?><?php endif;?>
  </td><td><?php if($isCallbackTask && ($item['qa_review']['status']??'')==='returned'):?>
@@ -4482,8 +4382,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
         $pm = $monthOccurrences[$eq['id']][$date] ?? null;
         $frequency = $pm['frequency'] ?? '';
         $done = $pm && isset($monthCompleted[$pm['year']][$eq['id'].'-'.$pm['week']]);
-        $overdueFlag = $pm && !$done && $date < date('Y-m-d')
-            && !hasPmOverdueOverride($pm['year'], $pm['week'], $date, date('Y-m-d'));
+        $overdueFlag = $pm && !$done && $date < date('Y-m-d');
     ?>
     <td class="<?=$day->format('N')==='7'?'sunday':''?>" data-export-value="<?=e($frequency)?>">
     <?php if ($pm): ?><span class="freq f-<?=e($frequency)?> <?=$done?'done':''?> <?=$overdueFlag?'overdue':''?>" title="<?=e(frequencyName($frequency).' · '.$day->format('d M Y'))?>"><?=e($frequency)?></span><?php endif; ?>
@@ -4505,7 +4404,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  </thead><tbody>
  <?php foreach($calendarMachines as $index=>$eq):?>
   <tr data-code="<?=e(strtolower($eq['code']))?>" data-search="<?=e(strtolower($eq['name'].' '.$eq['code']))?>"><td class="sticky"><?=$index+1?></td><td class="sticky2"><?=e($eq['name'])?></td><td class="sticky3"><?=e($eq['code'])?></td><td class="schedule-frequency"><?=e(implode('/',array_intersect(['W','M','Q','H','A'],$eq['schedule'])) ?: '—')?></td>
-  <?php foreach($eq['schedule'] as $i=>$freq):$week=$i+1;$key=$eq['id'].'-'.$week;$isDone=isset($completed[$key]);$isOverdue=$freq!==''&&!$isDone&&!empty($eq['due_dates'][$i])&&$eq['due_dates'][$i]<date('Y-m-d')&&!hasPmOverdueOverride($calendarYear,$week,$eq['due_dates'][$i],date('Y-m-d'));?>
+  <?php foreach($eq['schedule'] as $i=>$freq):$week=$i+1;$key=$eq['id'].'-'.$week;$isDone=isset($completed[$key]);$isOverdue=$freq!==''&&!$isDone&&!empty($eq['due_dates'][$i])&&$eq['due_dates'][$i]<date('Y-m-d');?>
    <?php $cellDueDate=(string)($eq['due_dates'][$i]??'');if($cellDueDate!=='')$cellDueDate=advanceToPreviousScheduleDay(new DateTimeImmutable($cellDueDate))->format('Y-m-d');$cellDateLabel=$cellDueDate!==''?(new DateTimeImmutable($cellDueDate))->format('d'):'';$cellTitle=frequencyName($freq).($cellDueDate!==''?' · Perform on '.(new DateTimeImmutable($cellDueDate))->format('d/m/Y'):'');$displayFreq=frequencyCode($freq);?><td><?php if($canManageMachines):?><button class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-id="<?=$eq['id']?>" data-week="<?=$week?>" data-freq="<?=e($freq)?>" data-due-date="<?=e($cellDueDate)?>" data-code="<?=e($eq['code'])?>" data-name="<?=e($eq['name'])?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'+')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></button><?php else:?><span data-freq="<?=e($freq)?>" class="freq f-<?=$displayFreq?:'none'?> <?=$isDone?'done':''?> <?=$isOverdue?'overdue':''?>" data-due-date="<?=e($cellDueDate)?>" title="<?=e($cellTitle)?>"><span class="freq-code"><?=e($displayFreq?:'–')?></span><small class="freq-date"><?=e($cellDateLabel)?></small></span><?php endif;?></td>
   <?php endforeach;?>
   <?php if($canManageMachines):?><td class="annual-actions"><div class="actions"><button class="small" onclick='openEquipment(<?=json_encode($eq,JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Edit</button><?php if($isAdministrator):?><form method="post" onsubmit="return confirm('Delete this equipment?')"><input type="hidden" name="action" value="delete_equipment"><input type="hidden" name="id" value="<?=$eq['id']?>"><button class="small btn danger">Delete</button></form><?php endif;?></div></td><?php endif;?></tr>
@@ -4516,46 +4415,9 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <section class="panel">
  <h2 style="margin-top:0">Machine PM Records</h2>
  <form method="get" class="toolbar"><input type="hidden" name="view" value="records"><input type="hidden" name="year" value="<?=$calendarYear?>"><label for="recordEquipment"><b>Equipment ID</b></label><select id="recordEquipment" name="equipment_id" required><option value="">Select Equipment ID</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=$filterEq['id']?>" <?=$recordEquipmentId===(int)$filterEq['id']?'selected':''?>><?=e($filterEq['code'].' — '.$filterEq['name'])?></option><?php endforeach;?></select><label for="recordWorkWeek"><b>Work Week (WW)</b></label><select id="recordWorkWeek" name="record_ww" required><option value="">Select Work Week</option><?php for($recordWeekOption=1;$recordWeekOption<=$weekCount;$recordWeekOption++):$recordWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$recordWeekOption);$recordWeekEnd=$recordWeekStart->modify('+5 days');?><option value="<?=$recordWeekOption?>" <?=$recordWorkWeek===$recordWeekOption?'selected':''?>>WW<?=str_pad((string)$recordWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($recordWeekStart->format('M d'))?>–<?=e($recordWeekEnd->format('M d'))?></option><?php endfor;?></select><button>Search PM Records</button><?php if($recordEquipment && $recordWorkWeek>0 && $recordLogs):?><button type="button" class="btn secondary" onclick="printAllRecords()">Export Filtered PDF</button><?php endif;?></form>
- <?php if(!$recordSearchSubmitted):?>
- <p>Select an Equipment ID and Work Week (WW) to display the scheduled PM and any completed log sheet.</p>
- <h3>Past Scheduled PMs Without a Finalized Record</h3>
- <?php if ($historicalMissingRecords): ?>
- <div class="table-wrap" style="max-height:480px">
-  <table class="due-table">
-   <thead><tr><th>Scheduled Date</th><th>Work Week</th><th>Machine ID</th><th>Machine</th><th>Frequency</th><th>Sheet</th></tr></thead>
-   <tbody>
-   <?php foreach ($historicalMissingRecords as $row): ?>
-    <tr>
-     <td><?=e(date('d/m/Y', strtotime($row['due_date'])))?></td>
-     <td>WW<?=sprintf('%02d',$row['week'])?></td>
-     <td><?=e($row['code'])?></td>
-     <td><?=e($row['name'])?></td>
-     <td><?=e(frequencyName($row['frequency']))?></td>
-     <td><a class="btn secondary" href="?view=records&amp;year=<?=$calendarYear?>&amp;equipment_id=<?=$row['id']?>&amp;record_ww=<?=$row['week']?>">View Reference Sheet</a></td>
-    </tr>
-   <?php endforeach; ?>
-   </tbody>
-  </table>
- </div>
- <?php else: ?><p>No scheduled PMs from previous months are missing a finalized record in this calendar.</p><?php endif; ?>
+ <?php if(!$recordSearchSubmitted):?><p>Select an Equipment ID and Work Week (WW) to display its completed PM record and checklist.</p>
  <?php elseif($recordEquipmentId<=0 || $recordWorkWeek<=0):?><div class="flash">Please select both Equipment ID and Work Week (WW).</div>
  <?php elseif(!$recordEquipment):?><div class="flash">Please select a valid Equipment ID.</div>
- <?php elseif(!$recordLogs && $recordFrequency !== '' && $recordDueDate !== ''):?>
- <article class="record-sheet" id="scheduledPmSheet">
-  <h3><?=e($recordEquipment['code'])?> — Scheduled PM Log Sheet</h3>
-  <div class="record-meta">
-   <div><b>Machine</b><br><?=e($recordEquipment['name'])?></div>
-   <div><b>Calendar / Work Week</b><br><?=$calendarYear?> WW<?=sprintf('%02d',$recordWorkWeek)?></div>
-   <div><b>Scheduled Frequency</b><br><?=e(frequencyName($recordFrequency))?></div>
-   <div><b>Scheduled Due Date</b><br><?=e(date('d/m/Y', strtotime($recordDueDate)))?></div>
-  </div>
-  <p>No finalized completion has been recorded.<?=hasPmOverdueOverride($calendarYear,$recordWorkWeek,$recordDueDate,date('Y-m-d'))?' This occurrence is exempt from overdue reporting.':''?></p>
-  <?php renderMissingPmChecklist($data, $latestChecklists, [
-      'equipment_id' => $recordEquipmentId,
-      'frequency' => $recordFrequency,
-  ], (string)$recordEquipment['code'], false); ?>
- </article>
- <button type="button" class="btn secondary" onclick="printRecord('scheduledPmSheet')">Print / Download PDF</button>
  <?php elseif(!$recordLogs):?><div class="flash">No completed PM record was found for <?=e($recordEquipment['code'])?> in WW<?=str_pad((string)$recordWorkWeek,2,'0',STR_PAD_LEFT)?>.</div>
  <?php else:?><p><b><?=e($recordEquipment['code'])?></b> — <?=e($recordEquipment['name'])?> · WW<?=str_pad((string)$recordWorkWeek,2,'0',STR_PAD_LEFT)?> · <?=count($recordLogs)?> completed record(s)</p>
  <div id="recordResults">
@@ -4568,17 +4430,16 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
    <?php if (($callbackReview['status'] ?? '') === 'returned'): ?><span>Callback returned by QA · <?=e($callbackReview['review']['comment'])?></span><?php endif; ?>
    <button type="button" class="btn" style="margin-left:auto" onclick='openCallback(<?=json_encode(['record_index'=>(int)$log['_record_index'],'callback_key'=>$callbackKey,'callback_version'=>count($log['callback_history']??[]),'requires_qa'=>$qaRules['callback']||$callbackReview!==null,'equipment_id'=>(int)$recordEquipment['id'],'equipment_code'=>$recordEquipment['code'],'equipment_name'=>$recordEquipment['name'],'week'=>(int)($log['week']??0),'frequency'=>(string)($log['frequency']??''),'checklist'=>$checklist,'last_callback_action'=>(string)($log['last_callback_action']??'')],JSON_HEX_APOS|JSON_HEX_QUOT)?>)'>Callback</button><?php endif; ?><button type="button" class="btn secondary" onclick="printRecord('<?=e($sheetId)?>')">Export PDF</button></div>
    <div class="record-meta"><div><b>Machine</b><br><?=e($recordEquipment['name'])?></div><div><b>Equipment ID</b><br><?=e($recordEquipment['code'])?></div><div><b><?=isset($log['qa_approval'])?'PM Work Date':'Completion Date'?></b><br><?=e(!empty($log['completed_on'])?(new DateTimeImmutable($log['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($log['frequency']??'')).' – '.frequencyName((string)($log['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($log['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($log['created_at'])?date('d/m/Y H:i:s',strtotime($log['created_at'])):'—')?></div><div><b>Reference Document #</b><br>FF ASM 10</div><div><b>Overall Remarks</b><br><?=e((string)($log['remarks']??'—'))?></div></div>
-   <div class="record-meta"><div><b>Scheduled Due Date</b><br><?=e($recordDueDate !== '' ? date('d/m/Y', strtotime($recordDueDate)) : '—')?></div></div>
    <?php if (isset($log['qa_approval'])): $qa = $log['qa_approval']; ?>
    <div class="record-meta">
-    <div><b>Due Date at QA Submission</b><br><?=e(!empty($log['qa_due_date']) ? date('d/m/Y', strtotime($log['qa_due_date'])) : '—')?></div>
+    <div><b>Scheduled Due Date</b><br><?=e(date('d/m/Y', strtotime($log['qa_due_date'])))?></div>
     <div><b>QA Approved By</b><br><?=e($qa['reviewer'])?></div>
     <div><b>QA Approval / Final Completion (IST)</b><br><?=e(date('d/m/Y H:i:s', strtotime($qa['reviewed_at'])))?></div>
     <div><b>QA Remarks</b><br><?=e($qa['comment'] ?: '—')?></div>
    </div>
    <?php endif; ?>
    <?php if($checklist):?><h4>Completed Checklist</h4><div class="table-wrap" style="max-height:none"><table class="due-table record-checklist" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($checklist as $check):?><tr><td><?=e((string)($check['no']??''))?></td><td><b><?=e((string)($check['item']??''))?></b></td><td><span class="badge <?=($check['result']??'')==='NG'?'status-due':'status-done'?>"><?=e((string)($check['result']??''))?></span></td><td style="white-space:normal;min-width:220px"><?=e((string)($check['remarks']??''))?></td></tr><?php endforeach;?></tbody></table></div>
-   <?php else: renderMissingPmChecklist($data, $latestChecklists, $log, $recordEquipment['code']); endif;?>
+   <?php else:?><p><i>This completion was recorded without an equipment checklist.</i></p><?php endif;?>
    <?php $callbackHistory=is_array($log['callback_history']??null)?$log['callback_history']:[];if($callbackHistory):?><h4>Callback History</h4><div class="table-wrap" style="max-height:none"><table class="due-table" style="min-width:700px"><thead><tr><th>Callback</th><th>Date and Time (IST)</th><th>Updated By</th><th>Action Performed / Remarks</th></tr></thead><tbody><?php foreach($callbackHistory as $callback):?><tr><td>#<?=e((string)($callback['callback_no']??''))?></td><td><?=e(!empty($callback['updated_at'])?date('d/m/Y H:i:s',strtotime($callback['updated_at'])):'—')?></td><td><?=e((string)($callback['updated_by']??'—'))?></td><td style="white-space:normal;min-width:300px"><?=e((string)($callback['action_remarks']??'—'))?>
    <?php if (isset($callback['qa_approval'])): $callbackQa=$callback['qa_approval']; ?>
    <br><b>QA approved by</b> <?=e($callbackQa['reviewer'])?> · <?=e(date('d/m/Y H:i:s',strtotime($callbackQa['reviewed_at'])))?> IST
@@ -4680,9 +4541,6 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php elseif($view==='kpi'):?>
 <section class="panel">
  <h2>PM KPI</h2>
- <?php if ($kpiMetric === 'simulation'): ?>
- <p class="flash"><strong>Simulation only.</strong> The chart assumes all eligible PMs are complete, including those without saved checklists. Each PM due in November 2026 with a callback reduces the simulated rate once. Other periods with eligible PMs show 100%. Use Completion rate to see actual recorded performance.</p>
- <?php endif; ?>
  <form method="get" class="toolbar" aria-label="PM KPI filters">
   <input type="hidden" name="view" value="kpi">
   <label class="field">Metric<select name="kpi_metric"><option value="all">All rates</option>
@@ -4714,7 +4572,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <section class="cards" style="margin-top:16px">
  <?php foreach ($kpiShown as $metric => [$label,$color]): ?>
  <div class="card"><span><?=e($label)?></span><b style="color:<?=e($color)?>"><?=e($kpiFormatRate($kpiRate($kpiTotals,$metric)))?></b>
- <small><?=$kpiTotals[$metric]?> of <?=$kpiDenominator($kpiTotals,$metric)?> <?=$metric==='callback'?'completed PMs':($metric==='simulation'?'eligible PMs in simulation':'eligible PMs')?></small></div>
+ <small><?=$kpiTotals[$metric]?> of <?=$kpiDenominator($kpiTotals,$metric)?> <?=$metric==='callback'?'completed PMs':'eligible PMs'?></small></div>
  <?php endforeach; ?>
 </section>
 <section class="panel" style="margin-top:16px">
@@ -4768,11 +4626,8 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php if (isset($kpiShown['overdue'])): ?>
 <section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Overdue PM Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:850px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Due Date</th><th>Frequency</th></tr></thead><tbody><?php if(!$kpiOverdueItems):?><tr><td colspan="6">No overdue PM found for this frequency.</td></tr><?php endif;?><?php foreach($kpiOverdueItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e(date('d/m/Y',strtotime($item['due_date'])))?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php endif; ?>
-<?php if (isset($kpiShown['callback']) || $kpiMetric === 'simulation'): ?>
-<?php $shownCallbackItems = $kpiMetric === 'simulation'
-    ? array_filter($kpiCallbackItems, fn($row) => $calendarYear === 2026 && str_starts_with($row['due_date'], '2026-11-'))
-    : $kpiCallbackItems; ?>
-<section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Callback Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:1150px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Frequency</th><th>Callback / Status</th><th>Date &amp; Time (IST)</th><th>Updated By</th><th>Action / Remarks</th></tr></thead><tbody><?php if(!$shownCallbackItems):?><tr><td colspan="9">No callback found for this frequency.</td></tr><?php endif;?><?php foreach($shownCallbackItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td><td><?=e($item['callback_no'])?></td><td><?=e($item['updated_at']!==''?date('d/m/Y H:i:s',strtotime($item['updated_at'])):'—')?></td><td><?=e($item['updated_by']?:'—')?></td><td style="text-align:left;white-space:normal;min-width:280px"><?=e($item['remarks']?:'—')?></td></tr><?php endforeach;?></tbody></table></div></section>
+<?php if (isset($kpiShown['callback'])): ?>
+<section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Callback Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:1150px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Frequency</th><th>Callback / Status</th><th>Date &amp; Time (IST)</th><th>Updated By</th><th>Action / Remarks</th></tr></thead><tbody><?php if(!$kpiCallbackItems):?><tr><td colspan="9">No callback found for this frequency.</td></tr><?php endif;?><?php foreach($kpiCallbackItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td><td><?=e($item['callback_no'])?></td><td><?=e($item['updated_at']!==''?date('d/m/Y H:i:s',strtotime($item['updated_at'])):'—')?></td><td><?=e($item['updated_by']?:'—')?></td><td style="text-align:left;white-space:normal;min-width:280px"><?=e($item['remarks']?:'—')?></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php endif; ?>
 <?php if (isset($kpiShown['completion'])): ?>
 <section class="panel" style="margin-top:16px">
