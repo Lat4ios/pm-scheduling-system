@@ -3671,7 +3671,7 @@ $selectedWeek=max(1,min($weekCount,(int)($_GET['ww']??($calendarYear<$currentIso
 $requestedView=(string)($_GET['view']??'dashboard');
 $canConfigure = $isAdministrator;
 $availableViews = ['manage', 'profile', 'records', 'completed', 'procedure', 'about'];
-if ($canManageMachines) $availableViews = array_merge($availableViews, ['aux', 'checklists', 'kpi']);
+if ($canManageMachines) $availableViews = array_merge($availableViews, ['aux', 'checklists', 'kpi', 'ng_findings']);
 if ($isAdministrator) $availableViews = array_merge($availableViews, ['admin', 'configuration']);
 $view = in_array($requestedView, $availableViews, true) ? $requestedView : 'dashboard';
 $scheduled=$done=$overdue=0;
@@ -4040,6 +4040,10 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 .about-steps p{color:#544748}
 .about-qa{margin-top:16px!important;padding-top:12px;border-top:1px solid #ebdfdf}
 @media(max-width:600px){.about-steps{grid-template-columns:1fr}.about-details div{grid-template-columns:1fr;gap:4px}}
+.app-sidebar .sidebar-links a{display:flex;align-items:center;gap:11px;min-width:0}
+.nav-icon{width:19px;height:19px;flex:0 0 19px}
+.ng-table td{vertical-align:top}
+.ng-table td:nth-child(4),.ng-table td:nth-child(5){white-space:pre-wrap;overflow-wrap:anywhere;min-width:155px}
 </style></head><body>
 <?php if(!$currentUser):?>
 <main class="login-page"><section class="login-card"><div class="brand-lockup"><div class="brand-name">KAYNES<span>SEMICON</span></div></div><h1>🔐 Preventive Maintenance Electronic System</h1><?php if($flash):?><div class="flash"><?=e($flash)?></div><?php endif;?><form method="post"><input type="hidden" name="action" value="login"><label class="field">Employee No.<input name="employee_no" placeholder="Enter employee number" autocomplete="username" required autofocus></label><label class="field">Password<input type="password" name="password" placeholder="Enter password" autocomplete="current-password" required></label><button class="login-submit">Log In</button></form><div class="signup-area"><p>New personnel requiring access?</p><button type="button" onclick="openSignup()">Sign Up for Approval</button></div></section></main>
@@ -4048,7 +4052,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </body></html><?php exit; endif;?>
 <aside class="app-sidebar">
 <?php if($currentUser):?><div class="sidebar-user"><?php if(!empty($currentUser['photo'])):?><img class="avatar" src="<?=e($currentUser['photo'])?>" alt="User photo"><?php endif;?><div class="account-info"><b><?=e($currentUser['name'])?></b><small><?=e($currentUser['employee_no'].' · '.$currentUser['designation'])?></small></div></div><?php endif;?>
-<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>">Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><?=$canManageMachines?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>">PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>">Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile">My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin">Admin Approval</a><?php endif;?><?php if($canManageMachines):?><a class="<?=$view==='aux'?'active':''?>" href="?view=aux">Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists">PM Checklists</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>">PM KPI</a><?php endif;?><?php if($isAdministrator):?><a href="?download_json=1" title="Download the latest complete application data as JSON">Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration">System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>">Procedure</a><a class="<?=$view==='about'?'active':''?>" <?=$view==='about'?'aria-current="page"':''?> href="?view=about&amp;year=<?=$calendarYear?>">About</a></nav>
+<nav class="sidebar-links"><a class="<?=$view==='dashboard'?'active':''?>" href="?view=dashboard&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 17a8 8 0 1 1 16 0M12 15l4-4M5 17h14"></path></svg>Dashboard</a><a class="<?=$view==='manage'?'active':''?>" href="?view=manage&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16v14H4zM4 10h16M8 4v4m8-4v4M8 14h2m4 0h2"></path></svg><?=$canManageMachines?'Manage Schedule':'PM Schedule'?></a><a class="<?=$view==='records'?'active':''?>" href="?view=records&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h7"></path></svg>PM Records</a><a class="<?=$view==='completed'?'active':''?>" href="?view=completed&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 4h14v16H5zM8 12l3 3 5-6"></path></svg>Completed PM Records</a><a class="<?=$view==='profile'?'active':''?>" href="?view=profile"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a8 5 0 0 1 16 0v2"></path></svg>My Profile</a><?php if($isAdministrator):?><a class="<?=$view==='admin'?'active':''?>" href="?view=admin"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4"></path></svg>Admin Approval</a><?php endif;?><?php if($canManageMachines):?><a class="<?=$view==='aux'?'active':''?>" href="?view=aux"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 6h16v12H4zM8 10h3m2 0h3m-8 4h8"></path></svg>Equipment / Aux Information</a><a class="<?=$view==='checklists'?'active':''?>" href="?view=checklists"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17 12v8H4V5h11M8 11l3 3 8-9"></path></svg>PM Checklists</a><a class="<?=$view==='ng_findings'?'active':''?>" href="?view=ng_findings&amp;year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l10 17H2zM12 9v5m0 3h.01"></path></svg>PM NG Findings</a><a class="kpi-menu <?=$view==='kpi'?'active':''?>" href="?view=kpi&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 20h16M7 17v-5m5 5V8m5 9V4"></path></svg>PM KPI</a><?php endif;?><?php if($isAdministrator):?><a href="?download_json=1" title="Download the latest complete application data as JSON"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"></path></svg>Download JSON Backup</a><?php if($canConfigure):?><a class="<?=$view==='configuration'?'active':''?>" href="?view=configuration"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"></path></svg>System Configuration</a><?php endif;?><?php endif;?><a class="<?=$view==='procedure'?'active':''?>" href="?view=procedure&year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14"></path></svg>Procedure</a><a class="<?=$view==='about'?'active':''?>" <?=$view==='about'?'aria-current="page"':''?> href="?view=about&amp;year=<?=$calendarYear?>"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20ZM12 11v6m0-10h.01"></path></svg>About</a></nav>
 <div class="sidebar-logout"><?php if($currentUser):?><form method="post"><input type="hidden" name="action" value="logout"><button class="btn">Log Out</button></form><?php endif;?></div>
 </aside><div class="app-main"><div class="app-heading"><h1>Preventive Maintenance Electronic System</h1><p>Front of Line Equipment · PM-CAL-001 · <?=e((string)$calendarYear)?></p></div>
 <main class="wrap">
@@ -4542,6 +4546,108 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   </script>
  </div>
  <?php endif; ?>
+</section>
+<?php elseif($view==='ng_findings' && $canManageMachines):
+ $ngMachines = array_column($calendarMachines, null, 'id');
+ $ngEquipmentId = max(0, (int)($_GET['ng_equipment'] ?? 0));
+ $ngFilter = ($_GET['ng_status'] ?? '') === 'corrected' ? 'corrected' : 'open';
+ $ngRows = [];
+ $appendFinding = static function (array $log, array $item, string $status, string $remarks, string $link, string $linkLabel) use (&$ngRows, $calendarYear, $ngMachines, $ngEquipmentId): void {
+     $machineId = (int)($log['equipment_id'] ?? 0);
+     if (($ngEquipmentId && $machineId !== $ngEquipmentId)
+         || (int)($log['year'] ?? APP_YEAR) !== $calendarYear || !isset($ngMachines[$machineId])) return;
+     $ngRows[] = [
+         'code'=>$ngMachines[$machineId]['code'], 'name'=>$ngMachines[$machineId]['name'],
+         'week'=>(int)($log['week'] ?? 0), 'frequency'=>(string)($log['frequency'] ?? ''),
+         'item'=>(string)($item['item'] ?? ''), 'remarks'=>$remarks, 'status'=>$status,
+         'reported'=>(string)($log['created_at'] ?? ''), 'link'=>$link, 'link_label'=>$linkLabel,
+     ];
+ };
+ foreach ($data['logs'] as $log) {
+     $checklist = $log['checklist'] ?? [];
+     $link = '?'.http_build_query(['view'=>'records','equipment_id'=>(int)$log['equipment_id'],
+         'record_ww'=>(int)$log['week'],'year'=>$calendarYear]);
+     $callback = $data['qa_reviews'][callbackReviewKey($log)] ?? null;
+     $callbackStatus = $callback['status'] ?? '';
+     $correctionQueued = $callbackStatus === 'returned'
+         || ($callbackStatus === 'pending' && empty($callback['maintenance_completed']));
+     $pending = $callbackStatus === 'pending' && !$correctionQueued;
+     if ($ngFilter === 'open') {
+         $status = $correctionQueued ? 'Callback · Action required' : ($pending ? 'Callback · Pending QA' : 'NG · Action required');
+         foreach ($checklist as $item) {
+             if (strtoupper(trim((string)($item['result'] ?? ''))) !== 'NG') continue;
+             $appendFinding($log, $item, $status, (string)($item['remarks'] ?? ''),
+                 $correctionQueued ? '?view=dashboard&year='.$calendarYear : $link,
+                 $correctionQueued ? 'Open Callback Queue' : 'Open PM Record');
+         }
+         continue;
+     }
+
+     $currentByItem = [];
+     foreach ($checklist as $item) $currentByItem[(string)($item['no'] ?? '').'|'.($item['item'] ?? '')] = $item;
+     $shown = [];
+     foreach (array_reverse($log['callback_history'] ?? []) as $entry) {
+         foreach ($entry['previous_checklist'] ?? [] as $previous) {
+             $key = (string)($previous['no'] ?? '').'|'.($previous['item'] ?? '');
+             $current = $currentByItem[$key] ?? [];
+             if (isset($shown[$key]) || strtoupper(trim((string)($previous['result'] ?? ''))) !== 'NG'
+                 || strtoupper(trim((string)($current['result'] ?? ''))) !== 'OK') continue;
+             $shown[$key] = true;
+             $remarks = (string)($previous['remarks'] ?? '');
+             $correction = trim((string)($current['remarks'] ?? '')) ?: (string)($log['last_callback_action'] ?? '');
+             if ($correction !== '') $remarks .= "\nCorrection: ".$correction;
+             $appendFinding($log, $previous, 'Corrected · OK', $remarks, $link, 'Open PM Record');
+         }
+     }
+ }
+ if ($ngFilter === 'open') {
+     foreach ($data['qa_reviews'] ?? [] as $review) {
+         // Callback reviews are represented by their original PM record.
+         if (($review['type'] ?? '') === 'callback' || !in_array($review['status'] ?? '', ['pending','returned'], true)) continue;
+         $log = $review['log'] ?? [];
+         $returned = $review['status'] === 'returned';
+         foreach ($log['checklist'] ?? [] as $item) {
+             if (strtoupper(trim((string)($item['result'] ?? ''))) !== 'NG') continue;
+             $remarks = (string)($item['remarks'] ?? '');
+             $qaComment = (string)($review['review']['comment'] ?? '');
+             if ($qaComment !== '') $remarks .= "\nQA: ".$qaComment;
+             $appendFinding($log, $item, $returned ? 'Returned by QA' : 'Pending QA', $remarks,
+                 $returned ? '?view=dashboard&year='.$calendarYear : '', $returned ? 'Open Callback Queue' : '');
+         }
+     }
+ }
+ usort($ngRows, fn($a,$b) => strcmp($b['reported'], $a['reported']));
+?>
+<section class="panel">
+ <h2>PM NG Findings</h2>
+ <p>Review checklist items marked NG. For a completed PM, open its record and use <strong>Callback</strong> to record the correction. Items returned by QA can be reopened from the Callback Queue.</p>
+ <form method="get" class="toolbar">
+  <input type="hidden" name="view" value="ng_findings">
+  <label class="field">Calendar year
+   <select name="year"><?php foreach (PM_CALENDAR_YEARS as $year): ?>
+   <option value="<?=$year?>" <?=$year===$calendarYear?'selected':''?>><?=$year?></option>
+   <?php endforeach; ?></select>
+  </label>
+  <label class="field">Machine ID
+   <select name="ng_equipment"><option value="0">All Machine IDs</option>
+   <?php foreach ($ngMachines as $id => $machine): ?>
+   <option value="<?=(int)$id?>" <?=(int)$id===$ngEquipmentId?'selected':''?>><?=e($machine['code'])?></option>
+   <?php endforeach; ?></select>
+  </label>
+  <label class="field">Findings
+   <select name="ng_status"><option value="open" <?=$ngFilter==='open'?'selected':''?>>Open and under review</option><option value="corrected" <?=$ngFilter==='corrected'?'selected':''?>>Corrected to OK</option></select>
+  </label>
+  <button type="submit" style="align-self:end">Apply Filters</button>
+ </form>
+ <div class="table-wrap"><table class="due-table ng-table">
+  <thead><tr><th>Machine</th><th>Workweek</th><th>Frequency</th><th>NG checklist item</th><th>Remarks</th><th>Status</th><th>Record</th></tr></thead>
+  <tbody>
+  <?php foreach ($ngRows as $row): ?>
+   <tr><td><b><?=e($row['code'])?></b><br><?=e($row['name'])?></td><td>WW<?=sprintf('%02d',$row['week'])?></td><td><?=e(frequencyName($row['frequency']))?></td><td><?=e($row['item'])?></td><td><?=e($row['remarks'])?></td><td><?=e($row['status'])?></td><td><?php if ($row['link'] !== ''): ?><a href="<?=e($row['link'])?>"><?=e($row['link_label'])?></a><?php endif; ?></td></tr>
+  <?php endforeach; ?>
+  <?php if (!$ngRows): ?><tr><td colspan="7">No findings match these filters.</td></tr><?php endif; ?>
+  </tbody>
+ </table></div>
 </section>
 <?php elseif($view==='about'):?>
 <section class="about-page" aria-labelledby="about-heading">
