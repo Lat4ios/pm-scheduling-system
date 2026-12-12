@@ -3844,6 +3844,8 @@ foreach ($calendarMachines as $eq) foreach ($eq['schedule'] as $i=>$f) if ($f!==
 }
 if ($view === 'kpi') {
     $kpiMetrics = ['callback'=>['Callback rate','#ae5b08'], 'overdue'=>['Overdue rate','#b3242d'], 'completion'=>['Completion rate','#16814d']];
+    $kpiActualMetrics = $kpiMetrics;
+    $kpiMetrics['simulation'] = ['Simulated completion rate','#176d76'];
     $kpiFrequencies = ['W'=>'Weekly', 'M'=>'Monthly', 'Q'=>'Quarterly', 'H'=>'Semi-annual', 'A'=>'Annual'];
     $kpiPeriods = ['weekly'=>'Weekly', 'monthly'=>'Monthly', 'quarterly'=>'Quarterly', 'yearly'=>'Yearly'];
     $kpiFrequency = (string)($_GET['kpi_frequency'] ?? '');
@@ -3854,7 +3856,7 @@ if ($view === 'kpi') {
     if (!isset($kpiPeriods[$kpiTrendPeriod])) $kpiTrendPeriod = 'monthly';
     $kpiMetric = (string)($_GET['kpi_metric'] ?? 'all');
     if (!isset($kpiMetrics[$kpiMetric])) $kpiMetric = 'all';
-    $kpiShown = $kpiMetric === 'all' ? $kpiMetrics : [$kpiMetric=>$kpiMetrics[$kpiMetric]];
+    $kpiShown = $kpiMetric === 'all' ? $kpiActualMetrics : [$kpiMetric=>$kpiMetrics[$kpiMetric]];
     $kpiGoals = [];
     foreach ($kpiMetrics as $metric => $definition) {
         $rawGoal = $_GET['kpi_goal_'.$metric] ?? '';
@@ -3875,7 +3877,7 @@ if ($view === 'kpi') {
         }
     }
 
-    $kpiEmpty = ['eligible'=>0, 'completion'=>0, 'overdue'=>0, 'callback'=>0];
+    $kpiEmpty = ['eligible'=>0, 'completion'=>0, 'overdue'=>0, 'callback'=>0, 'simulation'=>0];
     $kpiTotals = $kpiEmpty;
     $kpiBuckets = $kpiOverdueItems = $kpiCallbackItems = $kpiCompletionItems = [];
     foreach ($calendarMachines as $eq) {
@@ -3895,6 +3897,8 @@ if ($view === 'kpi') {
             $kpiBuckets[$bucket] ??= $kpiEmpty;
             $kpiBuckets[$bucket]['eligible']++;
             $kpiTotals['eligible']++;
+            $kpiBuckets[$bucket]['simulation']++;
+            $kpiTotals['simulation']++;
             $row = ['id'=>(int)$eq['id'], 'name'=>$eq['name'], 'code'=>$eq['code'], 'week'=>$week, 'due_date'=>$dueDate, 'frequency'=>$frequency];
             if (!$log) {
                 if ($dueDate < $kpiToday && !hasPmOverdueOverride($calendarYear, $week, $dueDate, $kpiToday)) {
@@ -3912,6 +3916,10 @@ if ($view === 'kpi') {
             if (!$callbackHistory && !$activeCallback) continue;
             $kpiBuckets[$bucket]['callback']++;
             $kpiTotals['callback']++;
+            if ($calendarYear === 2026 && str_starts_with($dueDate, '2026-11-')) {
+                $kpiBuckets[$bucket]['simulation']--;
+                $kpiTotals['simulation']--;
+            }
             foreach ($callbackHistory as $callback) {
                 $kpiCallbackItems[] = $row + [
                     'callback_no'=>'#'.(int)($callback['callback_no'] ?? 0), 'updated_at'=>(string)($callback['updated_at'] ?? ''),
@@ -4631,6 +4639,9 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php elseif($view==='kpi'):?>
 <section class="panel">
  <h2>PM KPI</h2>
+ <?php if ($kpiMetric === 'simulation'): ?>
+ <p class="flash"><strong>Simulation only.</strong> The chart assumes all eligible PMs are complete, including those without saved checklists. Each PM due in November 2026 with a callback reduces the simulated rate once. Other periods with eligible PMs show 100%. Use Completion rate to see actual recorded performance.</p>
+ <?php endif; ?>
  <form method="get" class="toolbar" aria-label="PM KPI filters">
   <input type="hidden" name="view" value="kpi">
   <label class="field">Metric<select name="kpi_metric"><option value="all">All rates</option>
@@ -4662,7 +4673,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <section class="cards" style="margin-top:16px">
  <?php foreach ($kpiShown as $metric => [$label,$color]): ?>
  <div class="card"><span><?=e($label)?></span><b style="color:<?=e($color)?>"><?=e($kpiFormatRate($kpiRate($kpiTotals,$metric)))?></b>
- <small><?=$kpiTotals[$metric]?> of <?=$kpiDenominator($kpiTotals,$metric)?> <?=$metric==='callback'?'completed PMs':'eligible PMs'?></small></div>
+ <small><?=$kpiTotals[$metric]?> of <?=$kpiDenominator($kpiTotals,$metric)?> <?=$metric==='callback'?'completed PMs':($metric==='simulation'?'eligible PMs in simulation':'eligible PMs')?></small></div>
  <?php endforeach; ?>
 </section>
 <section class="panel" style="margin-top:16px">
@@ -4716,8 +4727,11 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php if (isset($kpiShown['overdue'])): ?>
 <section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Overdue PM Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:850px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Due Date</th><th>Frequency</th></tr></thead><tbody><?php if(!$kpiOverdueItems):?><tr><td colspan="6">No overdue PM found for this frequency.</td></tr><?php endif;?><?php foreach($kpiOverdueItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e(date('d/m/Y',strtotime($item['due_date'])))?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php endif; ?>
-<?php if (isset($kpiShown['callback'])): ?>
-<section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Callback Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:1150px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Frequency</th><th>Callback / Status</th><th>Date &amp; Time (IST)</th><th>Updated By</th><th>Action / Remarks</th></tr></thead><tbody><?php if(!$kpiCallbackItems):?><tr><td colspan="9">No callback found for this frequency.</td></tr><?php endif;?><?php foreach($kpiCallbackItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td><td><?=e($item['callback_no'])?></td><td><?=e($item['updated_at']!==''?date('d/m/Y H:i:s',strtotime($item['updated_at'])):'—')?></td><td><?=e($item['updated_by']?:'—')?></td><td style="text-align:left;white-space:normal;min-width:280px"><?=e($item['remarks']?:'—')?></td></tr><?php endforeach;?></tbody></table></div></section>
+<?php if (isset($kpiShown['callback']) || $kpiMetric === 'simulation'): ?>
+<?php $shownCallbackItems = $kpiMetric === 'simulation'
+    ? array_filter($kpiCallbackItems, fn($row) => $calendarYear === 2026 && str_starts_with($row['due_date'], '2026-11-'))
+    : $kpiCallbackItems; ?>
+<section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Callback Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:1150px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Frequency</th><th>Callback / Status</th><th>Date &amp; Time (IST)</th><th>Updated By</th><th>Action / Remarks</th></tr></thead><tbody><?php if(!$shownCallbackItems):?><tr><td colspan="9">No callback found for this frequency.</td></tr><?php endif;?><?php foreach($shownCallbackItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td><td><?=e($item['callback_no'])?></td><td><?=e($item['updated_at']!==''?date('d/m/Y H:i:s',strtotime($item['updated_at'])):'—')?></td><td><?=e($item['updated_by']?:'—')?></td><td style="text-align:left;white-space:normal;min-width:280px"><?=e($item['remarks']?:'—')?></td></tr><?php endforeach;?></tbody></table></div></section>
 <?php endif; ?>
 <?php if (isset($kpiShown['completion'])): ?>
 <section class="panel" style="margin-top:16px">
