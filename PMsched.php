@@ -2075,6 +2075,17 @@ function pmScheduleOccurrence(array $eq, int $year, int $week): array {
     return [$frequency, $dueDate];
 }
 
+function renderReleasedPmChecklist(array $items): void {
+    ?>
+    <h4>Reference Checklist</h4>
+    <p>Individual checklist results were not transcribed.</p>
+    <table class="due-table record-checklist">
+     <thead><tr><th>Check Item</th><th>Result</th></tr></thead>
+     <tbody><?php foreach ($items as $item): ?><tr><td><?=e((string)$item)?></td><td>Not recorded</td></tr><?php endforeach; ?></tbody>
+    </table>
+    <?php
+}
+
 function callbackReviewKey(array $log): string {
     return 'callback-'.hash('sha256', serialize([
         $log['year'] ?? null, $log['equipment_id'], $log['week'],
@@ -3045,8 +3056,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
-    $adminActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','reset_user_password','send_due_email','send_test_email'];
+    $loginActions=['release_scheduled_pm','save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
+    $adminActions=['release_scheduled_pm','save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','reset_user_password','send_due_email','send_test_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
         setFlash('Please log in with an approved account to perform this transaction.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
@@ -3093,6 +3104,60 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (in_array($action, ['complete_pm', 'complete_callback', 'callback_pm'], true) && !$canSubmitPm) {
         http_response_code(403);
         exit('QA accounts can review submitted PMs and callbacks. Maintenance submits the work.');
+    }
+    if ($action === 'release_scheduled_pm') {
+        $week = filter_var($_POST['release_week'] ?? '', FILTER_VALIDATE_INT,
+            ['options'=>['min_range'=>1,'max_range'=>$weekCount]]);
+        $id = filter_var($_POST['equipment_id'] ?? '', FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+        $returnUrl = $_SERVER['PHP_SELF'].'?view=completed&year='.$calendarYear.($week ? '&ww='.$week : '').'#pendingPmRelease';
+        $date = is_string($_POST['work_date'] ?? null) ? $_POST['work_date'] : '';
+        $parsed = preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date) ? DateTimeImmutable::createFromFormat('!Y-m-d', $date) : false;
+        if (!$week || !$id || !$parsed || $parsed->format('Y-m-d') !== $date || $date > date('Y-m-d')
+            || ($_POST['confirm_pm'] ?? '') !== 'yes') {
+            setFlash('Confirm the completed work and enter a valid work date on or before today.');
+            header('Location: '.$returnUrl, true, 303); exit;
+        }
+        $equipment = null;
+        foreach ($data['equipment'] as $candidate) {
+            if ((int)$candidate['id'] === $id) { $equipment = $candidate; break; }
+        }
+        [$frequency, $dueDate] = $equipment
+            ? pmScheduleOccurrence(calendarEquipment($equipment, $calendarYear), $calendarYear, $week)
+            : ['', ''];
+        if ($frequency === '' || $dueDate === '' || $dueDate > date('Y-m-d')) {
+            setFlash('This PM is no longer scheduled for release in the selected workweek.');
+            header('Location: '.$returnUrl, true, 303); exit;
+        }
+        foreach ($data['logs'] as $log) {
+            if ((int)($log['year'] ?? APP_YEAR) === $calendarYear && (int)$log['week'] === $week
+                && (int)$log['equipment_id'] === $id) {
+                setFlash('This PM already has a finalized record.');
+                header('Location: '.$returnUrl, true, 303); exit;
+            }
+        }
+        $review = $data['qa_reviews'][$calendarYear.'-'.$id.'-'.$week] ?? [];
+        if (in_array($review['status'] ?? '', ['pending','returned'], true)) {
+            setFlash('Complete the open QA review before releasing this PM.');
+            header('Location: '.$returnUrl, true, 303); exit;
+        }
+        $code = (string)$equipment['code'];
+        $template = findChecklistTemplate($data, $code);
+        $items = array_column(array_filter($template['items'] ?? [], fn($item) =>
+            checklistItemAppliesToFrequency($item['frequencies'] ?? [], $frequency)), 'check_item');
+        $note = is_string($_POST['release_reference'] ?? null) ? trim($_POST['release_reference']) : '';
+        $data['logs'][] = [
+            'equipment_id'=>$id, 'equipment_code'=>$code, 'year'=>$calendarYear, 'week'=>$week,
+            'frequency'=>$frequency, 'completed_on'=>$date, 'technician'=>'Not recorded in e-PM',
+            'user_id'=>$currentUser['id'], 'work_order'=>'Administrative PM release',
+            'remarks'=>'Release confirmed by '.$currentUser['name'].' ('.$currentUser['employee_no'].'). Scheduled due date: '.$dueDate
+                .'. Checklist results were not transcribed.'.($note !== '' ? ' Reference: '.$note : ''),
+            'checklist'=>[], 'release_reference_items'=>$items, 'created_at'=>date('c'),
+        ];
+        auditAction($data, $currentUser, 'RELEASE_SCHEDULED_PM', $code.' '.$calendarYear.' WW'.$week
+            .', due '.$dueDate.', completed '.$date.($note !== '' ? '. Reference: '.$note : ''));
+        saveData($data);
+        setFlash($code.' was released to Completed PM Records.');
+        header('Location: '.$returnUrl, true, 303); exit;
     }
     if ($action === 'save_manual' || $action === 'delete_manual') {
         if (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token'])) {
@@ -3996,6 +4061,21 @@ $selectedWeekEnd=$selectedWeekStart->modify('+6 days');
 // QA submissions still awaiting review live in qa_reviews and are intentionally excluded.
 if ($view === 'completed') {
     $completedPmItems = [];
+    $completedSelectedWeek = filter_var($_GET['ww'] ?? '', FILTER_VALIDATE_INT,
+        ['options'=>['min_range'=>1,'max_range'=>$weekCount]]) ?: 0;
+    $pendingReleaseItems = [];
+    if ($isAdministrator && $completedSelectedWeek) {
+        foreach ($calendarMachines as $equipment) {
+            $id = (int)$equipment['id'];
+            [$frequency, $dueDate] = pmScheduleOccurrence($equipment, $calendarYear, $completedSelectedWeek);
+            if ($frequency === '' || $dueDate === '' || isset($completed[$id.'-'.$completedSelectedWeek])) continue;
+            $review = $data['qa_reviews'][$calendarYear.'-'.$id.'-'.$completedSelectedWeek] ?? [];
+            $pendingReleaseItems[] = [
+                'equipment'=>$equipment, 'frequency'=>$frequency, 'due_date'=>$dueDate,
+                'qa_open'=>in_array($review['status'] ?? '', ['pending','returned'], true),
+            ];
+        }
+    }
     $completedEquipmentById = [];
     foreach ($calendarMachines as $completedEquipment) $completedEquipmentById[(int)$completedEquipment['id']] = $completedEquipment;
     foreach (($data['logs'] ?? []) as $completedLogIndex => $completedLog) {
@@ -4286,7 +4366,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 <?php if($view==='completed'):?>
 <section class="panel">
  <div class="toolbar"><div><h2 style="margin:0 0 4px">Completed PM Records — <?=e((string)$calendarYear)?></h2><span>Finalized PM completion records for this year. Select Print / Download PDF to save an individual completed log sheet.</span></div><span class="badge status-done" id="completedPmCount"><?=count($completedPmItems)?> Completed PM<?=count($completedPmItems)===1?'':'s'?></span></div>
- <div class="toolbar" style="justify-content:flex-end;gap:8px;margin:10px 0"><select id="completedWeekFilter" aria-label="Filter completed PMs by work week"><option value="">All Work Weeks</option><?php for($completedWeek=1;$completedWeek<=$weekCount;$completedWeek++):$completedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$completedWeek);?><option value="<?=$completedWeek?>">WW<?=str_pad((string)$completedWeek,2,'0',STR_PAD_LEFT)?> · <?=e($completedWeekStart->format('M d'))?>–<?=e($completedWeekStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select><input id="completedPmSearch" class="search" placeholder="Search equipment name..." aria-label="Search completed PM equipment"><select id="completedEquipmentFilter" aria-label="Filter completed PMs by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select></div>
+ <div class="toolbar" style="justify-content:flex-end;gap:8px;margin:10px 0"><select id="completedWeekFilter" aria-label="Filter completed PMs by work week"><option value="">All Work Weeks</option><?php for($completedWeek=1;$completedWeek<=$weekCount;$completedWeek++):$completedWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$completedWeek);?><option value="<?=$completedWeek?>" <?=$completedWeek===$completedSelectedWeek?'selected':''?>>WW<?=str_pad((string)$completedWeek,2,'0',STR_PAD_LEFT)?> · <?=e($completedWeekStart->format('M d'))?>–<?=e($completedWeekStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select><input id="completedPmSearch" class="search" placeholder="Search equipment name..." aria-label="Search completed PM equipment"><select id="completedEquipmentFilter" aria-label="Filter completed PMs by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select></div>
  <div class="table-wrap" style="max-height:460px"><table class="due-table" id="completedPmTable"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>PM Week</th><th>Completed Date</th><th>Completed By</th><th>Action</th></tr></thead><tbody>
  <?php if(!$completedPmItems):?><tr><td colspan="7" style="text-align:center;padding:24px">No completed PM records for <?=e((string)$calendarYear)?>.</td></tr><?php endif;?>
  <?php foreach($completedPmItems as $completedIndex=>$completedItem):$completedLog=$completedItem['log'];$completedSheetId='completedPmSheet'.$completedIndex;$completedChecklist=is_array($completedLog['checklist']??null)?$completedLog['checklist']:[];$completedRowWeek=(int)($completedLog['week']??0);?>
@@ -4298,11 +4378,44 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
   <h3><?=e($completedItem['code'])?> — PM Completion Log Sheet</h3><p><?=e($completedItem['name'])?> · <?=e((string)($completedLog['year']??''))?> WW<?=str_pad((string)($completedLog['week']??0),2,'0',STR_PAD_LEFT)?> · <?=e(frequencyName((string)($completedLog['frequency']??'')))?></p>
   <div class="record-meta"><div><b>Machine</b><br><?=e($completedItem['name'])?></div><div><b>Equipment ID</b><br><?=e($completedItem['code'])?></div><div><b>PM Work Date</b><br><?=e(!empty($completedLog['completed_on'])?(new DateTimeImmutable($completedLog['completed_on']))->format('d/m/Y'):'—')?></div><div><b>Frequency</b><br><?=e(frequencyCode((string)($completedLog['frequency']??'')).' – '.frequencyName((string)($completedLog['frequency']??'')))?></div><div><b>Completed By</b><br><?=e((string)($completedLog['technician']??'—'))?></div><div><b>Recorded (IST)</b><br><?=e(!empty($completedLog['created_at'])?date('d/m/Y H:i:s',strtotime($completedLog['created_at'])):'—')?></div><div><b>Reference Document #</b><br><?=e((string)($completedLog['work_order']??'FF ASM 10'))?></div><div><b>Overall Remarks</b><br><?=e((string)($completedLog['remarks']??'—'))?></div></div>
   <?php if(is_array($completedQa)):?><div class="record-meta"><div><b>QA Approved By</b><br><?=e((string)($completedQa['reviewer']??'—'))?></div><div><b>QA Approval Date (IST)</b><br><?=e(!empty($completedQa['reviewed_at'])?date('d/m/Y H:i:s',strtotime($completedQa['reviewed_at'])):'—')?></div><div><b>QA Remarks</b><br><?=e((string)($completedQa['comment']??'—'))?></div></div><?php endif;?>
-  <?php if($completedChecklist):?><h4>Completed Checklist</h4><table class="record-checklist"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedChecklist as $completedCheck):?><tr><td><?=e((string)($completedCheck['no']??''))?></td><td><?=e((string)($completedCheck['item']??''))?></td><td><?=e((string)($completedCheck['result']??''))?></td><td><?=e((string)($completedCheck['remarks']??''))?></td></tr><?php endforeach;?></tbody></table><?php else:?><p>No equipment checklist was configured for this completion.</p><?php endif;?>
+  <?php if($completedChecklist):?><h4>Completed Checklist</h4><table class="record-checklist"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedChecklist as $completedCheck):?><tr><td><?=e((string)($completedCheck['no']??''))?></td><td><?=e((string)($completedCheck['item']??''))?></td><td><?=e((string)($completedCheck['result']??''))?></td><td><?=e((string)($completedCheck['remarks']??''))?></td></tr><?php endforeach;?></tbody></table><?php elseif(!empty($completedLog['release_reference_items'])): renderReleasedPmChecklist($completedLog['release_reference_items']); else:?><p>No equipment checklist was configured for this completion.</p><?php endif;?>
   <?php $completedHistory=is_array($completedLog['callback_history']??null)?$completedLog['callback_history']:[];if($completedHistory):?><h4>Callback History</h4><table><thead><tr><th>Callback</th><th>Date and Time</th><th>Updated By</th><th>Remarks</th></tr></thead><tbody><?php foreach($completedHistory as $completedCallback):?><tr><td>#<?=e((string)($completedCallback['callback_no']??''))?></td><td><?=e(!empty($completedCallback['updated_at'])?date('d/m/Y H:i:s',strtotime($completedCallback['updated_at'])):'—')?></td><td><?=e((string)($completedCallback['updated_by']??'—'))?></td><td><?=e((string)($completedCallback['action_remarks']??'—'))?></td></tr><?php endforeach;?></tbody></table><?php endif;?>
  </article>
  <?php endforeach;?>
 </section>
+<?php if ($isAdministrator): ?>
+<section class="panel" id="pendingPmRelease" style="margin-top:16px">
+ <h2>Not Completed<?=$completedSelectedWeek?' — WW'.sprintf('%02d',$completedSelectedWeek):''?></h2>
+ <?php if (!$completedSelectedWeek): ?><p>Select a workweek above to see scheduled PMs awaiting completion.</p>
+ <?php elseif (!$pendingReleaseItems): ?><p>All scheduled PMs for this workweek have finalized records.</p>
+ <?php else: ?>
+ <div class="table-wrap"><table class="due-table">
+  <thead><tr><th>Machine</th><th>Equipment ID</th><th>Frequency</th><th>Scheduled Date</th><th>Admin Release</th></tr></thead>
+  <tbody><?php foreach ($pendingReleaseItems as $item): $equipment=$item['equipment']; ?>
+   <tr><td><?=e($equipment['name'])?></td><td><?=e($equipment['code'])?></td>
+    <td><?=e(frequencyName($item['frequency']))?></td><td><?=e(date('d/m/Y',strtotime($item['due_date'])))?></td>
+    <td>
+     <?php if ($item['qa_open']): ?>Open QA review
+     <?php elseif ($item['due_date'] > date('Y-m-d')): ?>Scheduled for a future date
+     <?php else: ?>
+     <details><summary>Update and Release</summary>
+      <form method="post" action="?view=completed&amp;year=<?=$calendarYear?>&amp;ww=<?=$completedSelectedWeek?>">
+       <input type="hidden" name="action" value="release_scheduled_pm">
+       <input type="hidden" name="equipment_id" value="<?=(int)$equipment['id']?>">
+       <input type="hidden" name="release_week" value="<?=$completedSelectedWeek?>">
+       <label class="field">Actual completion date<input type="date" name="work_date" value="<?=e($item['due_date'])?>" max="<?=date('Y-m-d')?>" required></label>
+       <label class="field">Record reference<input name="release_reference"></label>
+       <p><label><input type="checkbox" name="confirm_pm" value="yes" required> I confirm the PM was performed on this date and the supporting record is available.</label></p>
+       <button type="submit">Approve and Release</button>
+      </form>
+     </details>
+     <?php endif; ?>
+    </td></tr>
+  <?php endforeach; ?></tbody>
+ </table></div>
+ <?php endif; ?>
+</section>
+<?php endif; ?>
 <?php elseif($view==='dashboard'):?>
 <section class="panel">
  <div class="toolbar"><div><h2 style="margin:0 0 4px">PM Due List — WW<?=str_pad((string)$selectedWeek,2,'0',STR_PAD_LEFT)?></h2><span><?=e($selectedWeekStart->format('M d'))?>–<?=e($selectedWeekEnd->format('M d, Y'))?></span></div><form method="get" style="margin-left:auto"><input type="hidden" name="view" value="dashboard"><input type="hidden" name="year" value="<?=$calendarYear?>"><select name="ww" onchange="this.form.submit()" aria-label="Select Work Week"><?php for($ww=1;$ww<=$weekCount;$ww++):$wwStart=(new DateTimeImmutable())->setISODate($calendarYear,$ww);?><option value="<?=$ww?>" <?=$ww===$selectedWeek?'selected':''?>>WW<?=str_pad((string)$ww,2,'0',STR_PAD_LEFT)?> · <?=e($wwStart->format('M d'))?>–<?=e($wwStart->modify('+6 days')->format('M d'))?></option><?php endfor;?></select></form><input id="dueSearch" class="search" placeholder="Search equipment name..."><select id="equipmentFilter" aria-label="Filter by Equipment ID"><option value="">All Equipment IDs</option><?php foreach($data['equipment'] as $filterEq):?><option value="<?=e(strtolower($filterEq['code']))?>"><?=e($filterEq['code'])?></option><?php endforeach;?></select><button type="button" id="soundAlarmButton" class="btn secondary" onclick="toggleOverdueAlarm()">Due Alarm ON</button></div>
@@ -4439,7 +4552,7 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
    </div>
    <?php endif; ?>
    <?php if($checklist):?><h4>Completed Checklist</h4><div class="table-wrap" style="max-height:none"><table class="due-table record-checklist" style="min-width:650px"><thead><tr><th>No.</th><th>Check Item</th><th>Result</th><th>Remarks</th></tr></thead><tbody><?php foreach($checklist as $check):?><tr><td><?=e((string)($check['no']??''))?></td><td><b><?=e((string)($check['item']??''))?></b></td><td><span class="badge <?=($check['result']??'')==='NG'?'status-due':'status-done'?>"><?=e((string)($check['result']??''))?></span></td><td style="white-space:normal;min-width:220px"><?=e((string)($check['remarks']??''))?></td></tr><?php endforeach;?></tbody></table></div>
-   <?php else:?><p><i>This completion was recorded without an equipment checklist.</i></p><?php endif;?>
+   <?php elseif(!empty($log['release_reference_items'])): renderReleasedPmChecklist($log['release_reference_items']); else:?><p><i>This completion was recorded without an equipment checklist.</i></p><?php endif;?>
    <?php $callbackHistory=is_array($log['callback_history']??null)?$log['callback_history']:[];if($callbackHistory):?><h4>Callback History</h4><div class="table-wrap" style="max-height:none"><table class="due-table" style="min-width:700px"><thead><tr><th>Callback</th><th>Date and Time (IST)</th><th>Updated By</th><th>Action Performed / Remarks</th></tr></thead><tbody><?php foreach($callbackHistory as $callback):?><tr><td>#<?=e((string)($callback['callback_no']??''))?></td><td><?=e(!empty($callback['updated_at'])?date('d/m/Y H:i:s',strtotime($callback['updated_at'])):'—')?></td><td><?=e((string)($callback['updated_by']??'—'))?></td><td style="white-space:normal;min-width:300px"><?=e((string)($callback['action_remarks']??'—'))?>
    <?php if (isset($callback['qa_approval'])): $callbackQa=$callback['qa_approval']; ?>
    <br><b>QA approved by</b> <?=e($callbackQa['reviewer'])?> · <?=e(date('d/m/Y H:i:s',strtotime($callbackQa['reviewed_at'])))?> IST
@@ -5295,7 +5408,17 @@ function applyFilters(){const q=(scheduleSearch||dueSearch)?.value.toLowerCase()
 if(scheduleSearch)scheduleSearch.addEventListener('input',applyFilters);if(dueSearch)dueSearch.addEventListener('input',applyFilters);if(equipmentFilter)equipmentFilter.addEventListener('change',applyFilters);
 const completedPmSearch=document.getElementById('completedPmSearch'),completedEquipmentFilter=document.getElementById('completedEquipmentFilter'),completedWeekFilter=document.getElementById('completedWeekFilter');
 function applyCompletedPmFilters(){const q=(completedPmSearch?.value||'').toLowerCase(),code=completedEquipmentFilter?.value||'',week=completedWeekFilter?.value||'';let visible=0;document.querySelectorAll('#completedPmTable tbody tr[data-search]').forEach(row=>{const show=row.dataset.search.includes(q)&&(!code||row.dataset.code===code)&&(!week||row.dataset.week===week);row.style.display=show?'':'none';if(show)visible++;});const count=document.getElementById('completedPmCount');if(count)count.textContent=visible+' Completed PM'+(visible===1?'':'s');}
-if(completedPmSearch)completedPmSearch.addEventListener('input',applyCompletedPmFilters);if(completedEquipmentFilter)completedEquipmentFilter.addEventListener('change',applyCompletedPmFilters);if(completedWeekFilter)completedWeekFilter.addEventListener('change',applyCompletedPmFilters);
+if(completedPmSearch)completedPmSearch.addEventListener('input',applyCompletedPmFilters);if(completedEquipmentFilter)completedEquipmentFilter.addEventListener('change',applyCompletedPmFilters);if(completedWeekFilter){
+ if(document.getElementById('pendingPmRelease')){
+  completedWeekFilter.addEventListener('change',()=>{
+   const url=new URL(window.location.href);
+   if(completedWeekFilter.value)url.searchParams.set('ww',completedWeekFilter.value);
+   else url.searchParams.delete('ww');
+   window.location.assign(url);
+  });
+ }else completedWeekFilter.addEventListener('change',applyCompletedPmFilters);
+ applyCompletedPmFilters();
+}
 const auxMachineIdFilter=document.getElementById('auxMachineIdFilter'),auxCategoryFilter=document.getElementById('auxCategoryFilter'),auxMachineNameFilter=document.getElementById('auxMachineNameFilter');
 function applyAuxFilters(){
  const machineId=auxMachineIdFilter?.value||'',category=auxCategoryFilter?.value||'',machineName=auxMachineNameFilter?.value||'';
