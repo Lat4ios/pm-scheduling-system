@@ -475,14 +475,18 @@ function renderMissingPmChecklist(array $data, array $latestChecklists, array $l
     $frequency = (string)($log['frequency'] ?? '');
     $key = (int)($log['equipment_id'] ?? 0).':'.$frequency;
     $recent = $latestChecklists[$key] ?? null;
-    if ($recent) {
+    $template = findChecklistTemplate($data, $machineId);
+    $templateItems = array_column(array_filter($template['items'] ?? [], fn($item) =>
+        checklistItemAppliesToFrequency($item['frequencies'] ?? [], $frequency)), 'check_item');
+    if (!empty($log['closeout_reference_items'])) {
+        $items = $log['closeout_reference_items'];
+        $source = 'Checklist items captured at administrative closeout. Individual results were not recorded in e-PM.';
+    } elseif ($recent && ($hasCompletion || !$templateItems)) {
         $items = array_column($recent['checklist'], 'item');
         $source = 'Most recent log sheet for this machine and frequency ('.$recent['year'].' WW'.sprintf('%02d',$recent['week']).').';
     } else {
-        $template = findChecklistTemplate($data, $machineId);
-        $items = array_column(array_filter($template['items'] ?? [], fn($item) =>
-            checklistItemAppliesToFrequency($item['frequencies'] ?? [], $frequency)), 'check_item');
-        $source = 'Current checklist template for this machine and frequency.';
+        $items = $templateItems;
+        $source = 'Current checklist template for model '.($template['model_number'] ?? '').' ('.frequencyName($frequency).' PM).';
     }
     ?>
     <?php if ($hasCompletion): ?><p>This completion has no saved checklist results.</p><?php endif; ?>
@@ -3085,8 +3089,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
-    $adminActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','reset_user_password','send_due_email','send_test_email'];
+    $loginActions=['closeout_paper_pm','save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
+    $adminActions=['closeout_paper_pm','save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','reset_user_password','send_due_email','send_test_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
         setFlash('Please log in with an approved account to perform this transaction.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
@@ -3133,6 +3137,85 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (in_array($action, ['complete_pm', 'complete_callback', 'callback_pm'], true) && !$canSubmitPm) {
         http_response_code(403);
         exit('QA accounts can review submitted PMs and callbacks. Maintenance submits the work.');
+    }
+    if ($action === 'closeout_paper_pm') {
+        $month = filter_var($_POST['closeout_month'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range'=>1, 'max_range'=>11]]);
+        $returnUrl = $_SERVER['PHP_SELF'].'?view=admin&year=2026&closeout_month='.($month ?: 1).'#paper-closeout';
+        $selected = $_POST['closeout_items'] ?? null;
+        $dates = $_POST['work_dates'] ?? null;
+        if (!$month || !is_array($selected) || !$selected || !is_array($dates)
+            || ($_POST['confirm_paper_pm'] ?? '') !== 'yes') {
+            setFlash('Select the PMs and confirm that the signed paper records are available.');
+            header('Location: '.$returnUrl, true, 303); exit;
+        }
+
+        $year = 2026;
+        $monthPrefix = sprintf('%04d-%02d-', $year, $month);
+        $machines = array_column($data['equipment'], null, 'id');
+        $existing = [];
+        foreach ($data['logs'] as $log) {
+            if ((int)($log['year'] ?? APP_YEAR) === $year) {
+                $existing[(int)$log['equipment_id'].'-'.(int)$log['week']] = true;
+            }
+        }
+
+        $newLogs = [];
+        foreach ($selected as $key) {
+            if (!is_string($key) || !preg_match('/^([1-9][0-9]*)-([1-9][0-9]?)$/D', $key, $parts)) {
+                setFlash('A selected PM is invalid. Reload the closeout page.');
+                header('Location: '.$returnUrl, true, 303); exit;
+            }
+            [, $equipmentId, $week] = array_map('intval', $parts);
+            if (isset($existing[$key]) || isset($newLogs[$key])) continue;
+
+            $equipment = $machines[$equipmentId] ?? null;
+            [$frequency, $dueDate] = $equipment && $week <= calendarWeekCount($year)
+                ? pmScheduleOccurrence(calendarEquipment($equipment, $year), $year, $week)
+                : ['', ''];
+            $code = (string)($equipment['code'] ?? '');
+            $workDate = is_string($dates[$key] ?? null) ? $dates[$key] : '';
+            $parsedWorkDate = DateTimeImmutable::createFromFormat('!Y-m-d', $workDate);
+            $review = $data['qa_reviews'][$year.'-'.$equipmentId.'-'.$week] ?? null;
+            $template = findChecklistTemplate($data, $code);
+            $items = array_column(array_filter($template['items'] ?? [], fn($item) =>
+                checklistItemAppliesToFrequency($item['frequencies'] ?? [], $frequency)), 'check_item');
+            if ($frequency === '' || !str_starts_with($dueDate, $monthPrefix) || $dueDate > date('Y-m-d')
+                || ($month === 1 && ($week !== 4 || !in_array(normalizedMachineId($code), ['WRD-001','OVB-001'], true)))
+                || !$parsedWorkDate || $parsedWorkDate->format('Y-m-d') !== $workDate || $workDate > date('Y-m-d')
+                || in_array($review['status'] ?? '', ['pending', 'returned'], true)) {
+                setFlash('Closeout could not proceed for '.$code.' WW'.$week.'. Check the schedule, actual work date, and open QA reviews.');
+                header('Location: '.$returnUrl, true, 303); exit;
+            }
+
+            $newLogs[$key] = [
+                'equipment_id' => $equipmentId,
+                'equipment_code' => $code,
+                'year' => $year,
+                'week' => $week,
+                'frequency' => $frequency,
+                'completed_on' => $workDate,
+                'technician' => 'Not recorded in e-PM',
+                'user_id' => (int)$currentUser['id'],
+                'work_order' => 'Paper PM closeout',
+                'remarks' => 'Administrative closeout by '.$currentUser['name'].' ('.$currentUser['employee_no'].'). Administrator confirmed that the work was performed on '.$workDate.' and a paper log sheet was completed. Individual results and signatures were not transcribed.',
+                'checklist' => [],
+                'closeout_reference_items' => $items,
+                'created_at' => date('c'),
+            ];
+        }
+
+        if ($newLogs) {
+            foreach ($newLogs as $log) {
+                $data['logs'][] = $log;
+                auditAction($data, $currentUser, 'ATTEST_PAPER_PM_CLOSEOUT', $log['equipment_code'].' 2026 WW'.$log['week']
+                    .', work date '.$log['completed_on'].'. Administrator confirmed completed paper record.');
+            }
+            saveData($data);
+            setFlash(count($newLogs).' paper PM record(s) finalized.');
+        } else {
+            setFlash('The selected PM records are already finalized.');
+        }
+        header('Location: '.$returnUrl, true, 303); exit;
     }
     if ($action === 'save_manual' || $action === 'delete_manual') {
         if (!is_string($_POST['pm_form_token'] ?? null) || !hash_equals($pmFormToken, $_POST['pm_form_token'])) {
@@ -5156,6 +5239,66 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
  </form>
 </section>
 <?php elseif($view==='admin' && $isAdministrator):?>
+<?php
+$closeoutMonth = max(1, min(11, (int)($_GET['closeout_month'] ?? 1)));
+$closeoutPrefix = sprintf('2026-%02d-', $closeoutMonth);
+$closeoutCompleted = [];
+foreach ($data['logs'] as $log) {
+    if ((int)($log['year'] ?? APP_YEAR) === 2026) $closeoutCompleted[$log['equipment_id'].'-'.$log['week']] = true;
+}
+$closeoutRows = [];
+foreach ($data['equipment'] as $equipment) {
+    $code = (string)$equipment['code'];
+    $schedule = calendarEquipment($equipment, 2026);
+    for ($week = 1; $week <= calendarWeekCount(2026); $week++) {
+        $key = $equipment['id'].'-'.$week;
+        [$frequency, $dueDate] = pmScheduleOccurrence($schedule, 2026, $week);
+        if ($frequency === '' || !str_starts_with($dueDate, $closeoutPrefix) || $dueDate > date('Y-m-d')
+            || isset($closeoutCompleted[$key])
+            || ($closeoutMonth === 1 && ($week !== 4 || !in_array(normalizedMachineId($code), ['WRD-001','OVB-001'], true)))) continue;
+        $reviewStatus = $data['qa_reviews']['2026-'.$key]['status'] ?? '';
+        $closeoutRows[$key] = ['code'=>$code, 'week'=>$week, 'frequency'=>$frequency, 'due_date'=>$dueDate,
+            'qa_open'=>in_array($reviewStatus, ['pending','returned'], true)];
+    }
+}
+uasort($closeoutRows, fn($a,$b) => strcmp($a['due_date'],$b['due_date']) ?: strnatcasecmp($a['code'],$b['code']));
+?>
+<section class="panel" id="paper-closeout" style="margin-top:16px">
+ <h2>2026 Paper PM Closeout</h2>
+ <form method="get" action="#paper-closeout" class="toolbar">
+  <input type="hidden" name="view" value="admin">
+  <input type="hidden" name="year" value="2026">
+  <label>Scheduled month <select name="closeout_month">
+   <?php for ($month=1; $month<=11; $month++): ?>
+   <option value="<?=$month?>" <?=$month===$closeoutMonth?'selected':''?>><?=e(date('F',mktime(0,0,0,$month,1,2026)))?></option>
+   <?php endfor; ?>
+  </select></label>
+  <button type="submit">Show Missing PMs</button>
+ </form>
+ <?php if ($closeoutRows): ?>
+ <form method="post" action="?view=admin&amp;year=2026">
+  <input type="hidden" name="action" value="closeout_paper_pm">
+  <input type="hidden" name="closeout_month" value="<?=$closeoutMonth?>">
+  <div class="table-wrap" style="max-height:460px">
+   <table class="due-table">
+    <thead><tr><th>Select</th><th>Machine ID</th><th>Work Week</th><th>Frequency</th><th>Scheduled Date</th><th>Actual Work Date</th></tr></thead>
+    <tbody>
+    <?php foreach ($closeoutRows as $key=>$row): ?>
+     <tr>
+      <td><?php if (!$row['qa_open']): ?><input type="checkbox" name="closeout_items[]" value="<?=e($key)?>" aria-label="<?=e('Select '.$row['code'].' workweek '.$row['week'])?>"><?php else: ?>Open QA review<?php endif; ?></td>
+      <td><?=e($row['code'])?></td><td>WW<?=sprintf('%02d',$row['week'])?></td>
+      <td><?=e(frequencyName($row['frequency']))?></td><td><?=e($row['due_date'])?></td>
+      <td><?php if (!$row['qa_open']): ?><input type="date" name="work_dates[<?=e($key)?>]" value="<?=$closeoutMonth===1?'2026-01-24':''?>" max="<?=date('Y-m-d')?>" aria-label="<?=e('Actual work date for '.$row['code'].' workweek '.$row['week'])?>"><?php endif; ?></td>
+     </tr>
+    <?php endforeach; ?>
+    </tbody>
+   </table>
+  </div>
+  <p><label><input type="checkbox" name="confirm_paper_pm" value="yes" required> I confirm that each selected PM was performed on the entered date and has a completed paper log sheet.</label></p>
+  <button type="submit">Finalize Selected PMs</button>
+ </form>
+ <?php else: ?><p>No eligible missing PMs for the selected month.</p><?php endif; ?>
+</section>
 <section class="panel"><h2>PM Email Notifications</h2><p>Automatic due-list emails are sent to approved employees who have a valid email address and enabled notifications, at 8:00 a.m. India time, 7 days before the due date, 2 days before, and daily from the due date until closure. Each email lists the due date.</p><div style="display:flex;gap:12px;flex-wrap:wrap"><form method="post"><input type="hidden" name="action" value="send_test_email"><button class="btn secondary">Send Brevo API Test Email to Admin</button></form><form method="post"><input type="hidden" name="action" value="send_due_email"><button>Send Due Email Now</button></form></div><small>Brevo test recipient: <?=e((string)($currentUser['email']??'No Admin email set — update My Profile first'))?>. The Brevo test works even when there are no due PM items.</small></section>
 <section class="panel" id="userAccounts" style="margin-top:16px"><h2>User Enrollment Approval and Accounts</h2><div class="table-wrap" style="max-height:none"><table class="due-table"><thead><tr><th>Photo</th><th>Name</th><th>Employee No.</th><th>Email</th><th>Notify</th><th>Designation</th><th>Station</th><th>Requested</th><th>Status</th><th>Account Actions</th></tr></thead><tbody>
 <?php foreach($data['users'] as $user):if((int)$user['id']===(int)$currentUser['id'])continue;?><tr><td><?php if(!empty($user['photo'])):?><img class="approval-photo" src="<?=e($user['photo'])?>" alt="<?=e($user['name'])?> photo"><?php else:?>No photo<?php endif;?></td><td><?=e($user['name'])?></td><td><?=e($user['employee_no'])?></td><td><?=e((string)($user['email']??''))?></td><td><?=!empty($user['email_notifications'])?'Yes':'No'?></td><td><?=e($user['designation'])?></td>
