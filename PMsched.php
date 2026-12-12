@@ -3042,8 +3042,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($currentUser) { auditAction($data,$currentUser,'LOGOUT','User logged out.'); saveData($data); }
         session_destroy(); header('Location: '.$_SERVER['PHP_SELF']); exit;
     }
-    $loginActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
-    $adminActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','update_user_stations','change_admin_password','reset_user_password','send_due_email','send_test_email'];
+    $loginActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','complete_pm','complete_callback','review_pm','callback_pm','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','update_profile','change_own_password','reset_user_password','send_due_email','send_test_email'];
+    $adminActions=['save_qa_rules','save_procedure','delete_procedure','save_manual','delete_manual','set_frequency','save_equipment','delete_equipment','save_aux_information','delete_aux_information','create_checklist_template','delete_checklist_template','save_checklist_item','delete_checklist_item','reset_data','approve_user','reject_user','edit_user_account','delete_user_account','change_admin_password','reset_user_password','send_due_email','send_test_email'];
     if (in_array($action,$loginActions,true) && !$currentUser) {
         if ($action==='set_frequency') { http_response_code(401); header('Content-Type: application/json'); echo json_encode(['ok'=>false,'error'=>'Login required']); exit; }
         setFlash('Please log in with an approved account to perform this transaction.'); header('Location: '.$_SERVER['PHP_SELF']); exit;
@@ -3317,22 +3317,44 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $result=sendDueEmailNotifications($data,true); auditAction($data,$currentUser,'SEND_DUE_EMAIL','Due items: '.$result['due'].', sent: '.$result['sent'].', failed: '.$result['failed'].'.'); saveData($data);
         setFlash('Email notification result: '.$result['sent'].' sent, '.$result['failed'].' failed for '.$result['due'].' open PM item(s).'); header('Location: '.$_SERVER['PHP_SELF'].'?view=admin'); exit;
     }
-    if ($action === 'update_user_stations') {
-        $targetId = (int)($_POST['user_id'] ?? 0);
+    if ($action === 'edit_user_account' || $action === 'delete_user_account') {
+        $targetId = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $target = $targetId === false ? null : findUser($data, $targetId);
+        $name = is_string($_POST['full_name'] ?? null) ? trim($_POST['full_name']) : '';
+        $email = is_string($_POST['email'] ?? null) ? trim($_POST['email']) : '';
         $stations = submittedUserStations();
-        $updated = false;
-        if ($stations && $targetId !== (int)$currentUser['id']) {
+        if (!$target) {
+            setFlash('User account was not found.');
+        } elseif ($targetId === (int)$currentUser['id'] || ($target['role'] ?? '') === 'admin') {
+            setFlash('Administrator accounts are protected.');
+        } elseif ($action === 'edit_user_account' && ($name === '' || ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) || $stations === null)) {
+            setFlash('Enter a name, a valid email address or a blank email, and valid stations.');
+        } else {
             foreach ($data['users'] as $index => $user) {
                 if ((int)$user['id'] !== $targetId) continue;
-                $data['users'][$index]['stations'] = $stations;
-                auditAction($data, $currentUser, 'UPDATE_USER_STATIONS', $user['employee_no'].' - '.implode(', ', $stations));
-                saveData($data);
-                $updated = true;
+                $details = $user['employee_no'].' - '.$user['name'];
+                if ($action === 'delete_user_account') {
+                    unset($data['users'][$index]);
+                    $data['users'] = array_values($data['users']);
+                    auditAction($data, $currentUser, 'DELETE_USER_ACCOUNT', $details);
+                    saveData($data);
+                    setFlash('User account deleted.');
+                } else {
+                    $data['users'][$index] = array_replace($user, [
+                        'name' => $name,
+                        'full_name' => $name,
+                        'email' => $email,
+                        'email_notifications' => $email !== '' && isset($_POST['email_notifications']),
+                        'stations' => $stations,
+                    ]);
+                    auditAction($data, $currentUser, 'EDIT_USER_ACCOUNT', $details);
+                    saveData($data);
+                    setFlash('User account updated.');
+                }
                 break;
             }
         }
-        setFlash($updated ? 'Station selection saved.' : (!$stations ? 'Select at least one valid station.' : 'User account was not found.'));
-        header('Location: '.$_SERVER['PHP_SELF'].'?view=admin#userAccounts'); exit;
+        header('Location: '.$_SERVER['PHP_SELF'].'?view=admin#userAccounts', true, 303); exit;
     }
     if ($action === 'approve_user' || $action === 'reject_user') {
         $targetId=(int)($_POST['user_id']??0); $newStatus=$action==='approve_user'?'approved':'rejected';
@@ -4984,23 +5006,35 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </section>
 <?php elseif($view==='admin' && $isAdministrator):?>
 <section class="panel"><h2>PM Email Notifications</h2><p>Automatic due-list emails are sent to approved employees who have a valid email address and enabled notifications, at 8:00 a.m. India time, 7 days before the due date, 2 days before, and daily from the due date until closure. Each email lists the due date.</p><div style="display:flex;gap:12px;flex-wrap:wrap"><form method="post"><input type="hidden" name="action" value="send_test_email"><button class="btn secondary">Send Brevo API Test Email to Admin</button></form><form method="post"><input type="hidden" name="action" value="send_due_email"><button>Send Due Email Now</button></form></div><small>Brevo test recipient: <?=e((string)($currentUser['email']??'No Admin email set — update My Profile first'))?>. The Brevo test works even when there are no due PM items.</small></section>
-<section class="panel" id="userAccounts" style="margin-top:16px"><h2>User Enrollment Approval and Accounts</h2><div class="table-wrap" style="max-height:none"><table class="due-table"><thead><tr><th>Photo</th><th>Name</th><th>Employee No.</th><th>Email</th><th>Notify</th><th>Designation</th><th>Station</th><th>Requested</th><th>Status</th><th>Approval / Password Reset</th></tr></thead><tbody>
+<section class="panel" id="userAccounts" style="margin-top:16px"><h2>User Enrollment Approval and Accounts</h2><div class="table-wrap" style="max-height:none"><table class="due-table"><thead><tr><th>Photo</th><th>Name</th><th>Employee No.</th><th>Email</th><th>Notify</th><th>Designation</th><th>Station</th><th>Requested</th><th>Status</th><th>Account Actions</th></tr></thead><tbody>
 <?php foreach($data['users'] as $user):if((int)$user['id']===(int)$currentUser['id'])continue;?><tr><td><?php if(!empty($user['photo'])):?><img class="approval-photo" src="<?=e($user['photo'])?>" alt="<?=e($user['name'])?> photo"><?php else:?>No photo<?php endif;?></td><td><?=e($user['name'])?></td><td><?=e($user['employee_no'])?></td><td><?=e((string)($user['email']??''))?></td><td><?=!empty($user['email_notifications'])?'Yes':'No'?></td><td><?=e($user['designation'])?></td>
+<td><?=e(!empty($user['stations']) ? implode(', ', $user['stations']) : 'Unassigned')?></td>
+<td><?=e(date('d/m/Y H:i',strtotime($user['created_at'])))?></td>
+<td><span class="badge <?=($user['status']==='approved'?'status-done':($user['status']==='pending'?'f-H':'status-due'))?>"><?=e(ucfirst($user['status']))?></span></td>
 <td>
- <?php $userStations = is_array($user['stations'] ?? null) ? $user['stations'] : []; ?>
- <?=e($userStations ? implode(', ', $userStations) : 'Unassigned')?>
- <?php if ($isAdministrator): ?>
- <details class="station-editor">
-  <summary>Edit Stations</summary>
-  <form method="post">
-   <input type="hidden" name="action" value="update_user_stations">
-   <input type="hidden" name="user_id" value="<?=(int)$user['id']?>">
-   <?php renderUserStationChoices($userStations); ?>
-   <button type="submit">Save Stations</button>
-  </form>
- </details>
- <?php endif; ?>
-</td><td><?=e(date('d/m/Y H:i',strtotime($user['created_at'])))?></td><td><span class="badge <?=($user['status']==='approved'?'status-done':($user['status']==='pending'?'f-H':'status-due'))?>"><?=e(ucfirst($user['status']))?></span></td><td><?php if($user['status']==='pending'):?><div class="actions"><form method="post"><input type="hidden" name="action" value="approve_user"><input type="hidden" name="user_id" value="<?=$user['id']?>"><button>Approve</button></form><form method="post"><input type="hidden" name="action" value="reject_user"><input type="hidden" name="user_id" value="<?=$user['id']?>"><button class="btn danger">Reject</button></form></div><?php elseif($user['status']==='approved'):?><form method="post" class="actions" onsubmit="return confirm('Reset this user password?')"><input type="hidden" name="action" value="reset_user_password"><input type="hidden" name="user_id" value="<?=$user['id']?>"><input type="password" name="new_password" minlength="8" placeholder="New password" required><button>Reset Password</button></form><?php else:?>—<?php endif;?></td></tr><?php endforeach;?>
+ <div class="actions" style="flex-wrap:wrap">
+  <?php if($user['status']==='pending'):?><div class="actions"><form method="post"><input type="hidden" name="action" value="approve_user"><input type="hidden" name="user_id" value="<?=$user['id']?>"><button>Approve</button></form><form method="post"><input type="hidden" name="action" value="reject_user"><input type="hidden" name="user_id" value="<?=$user['id']?>"><button class="btn danger">Reject</button></form></div><?php elseif($user['status']==='approved'):?><form method="post" class="actions" onsubmit="return confirm('Reset this user password?')"><input type="hidden" name="action" value="reset_user_password"><input type="hidden" name="user_id" value="<?=$user['id']?>"><input type="password" name="new_password" minlength="8" placeholder="New password" required><button>Reset Password</button></form><?php endif;?>
+  <?php if (($user['role'] ?? '') !== 'admin'): ?>
+   <details class="station-editor">
+    <summary>Edit</summary>
+    <form method="post">
+     <input type="hidden" name="action" value="edit_user_account">
+     <input type="hidden" name="user_id" value="<?=(int)$user['id']?>">
+     <label class="field">Name<input name="full_name" value="<?=e($user['name'])?>" required></label>
+     <label class="field">Email<input type="email" name="email" value="<?=e((string)($user['email'] ?? ''))?>"></label>
+     <label><input type="checkbox" name="email_notifications" <?=!empty($user['email_notifications']) ? 'checked' : ''?>> Email notifications</label>
+     <?php renderUserStationChoices($user['stations'] ?? []); ?>
+     <button type="submit">Save Changes</button>
+    </form>
+   </details>
+   <form method="post" onsubmit="return confirm('Permanently delete this account? Existing PM records will be kept.')">
+    <input type="hidden" name="action" value="delete_user_account">
+    <input type="hidden" name="user_id" value="<?=(int)$user['id']?>">
+    <button type="submit" class="btn danger">Delete</button>
+   </form>
+  <?php endif; ?>
+ </div>
+</td></tr><?php endforeach;?>
 </tbody></table></div></section>
 <section class="panel" style="margin-top:16px"><h2>Administrator Password</h2><form method="post" class="grid" style="max-width:720px"><input type="hidden" name="action" value="change_admin_password"><label class="field">Current Password<input type="password" name="current_password" required></label><span></span><label class="field">New Password<input type="password" name="new_password" minlength="8" required></label><label class="field">Confirm New Password<input type="password" name="confirm_password" minlength="8" required></label><span></span><button>Change Password</button></form></section>
 <section class="panel" style="margin-top:16px"><h2>Latest Transaction Audit Log</h2><div class="table-wrap" style="max-height:420px"><table class="due-table"><thead><tr><th>Date & Time (IST)</th><th>Employee</th><th>Name</th><th>Action</th><th>Details</th></tr></thead><tbody><?php foreach(array_slice(array_reverse($data['audit_logs']),0,50) as $audit):?><tr><td><?=e(date('d/m/Y H:i:s',strtotime($audit['timestamp'])))?></td><td><?=e((string)$audit['employee_no'])?></td><td><?=e((string)$audit['name'])?></td><td><?=e((string)$audit['action'])?></td><td><?=e((string)$audit['details'])?></td></tr><?php endforeach;?></tbody></table></div></section>
