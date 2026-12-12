@@ -3679,62 +3679,108 @@ foreach ($calendarMachines as $eq) foreach ($eq['schedule'] as $i=>$f) if ($f!==
     $scheduled++; $key=$eq['id'].'-'.($i+1);
     if (isset($completed[$key])) $done++; elseif (!empty($eq['due_dates'][$i]) && $eq['due_dates'][$i]<date('Y-m-d')) $overdue++;
 }
-$kpiFrequency=strtoupper(trim((string)($_GET['kpi_frequency']??'')));
-if (!in_array($kpiFrequency,['','W','M','Q','H','A'],true)) $kpiFrequency='';
-$kpiStartWeek=max(1,min($weekCount,(int)($_GET['kpi_start_ww']??1)));
-$kpiTrendPeriod=strtolower(trim((string)($_GET['kpi_trend_period']??'monthly')));
-if (!in_array($kpiTrendPeriod,['monthly','quarterly'],true)) $kpiTrendPeriod='monthly';
-$kpiOverdueItems=[]; $kpiCallbackItems=[]; $equipmentById=[];
-foreach ($calendarMachines as $eq) {
-    $equipmentById[(int)$eq['id']]=$eq;
-    foreach (($eq['schedule']??[]) as $i=>$scheduledFrequency) {
-        $scheduledFrequency=frequencyCode((string)$scheduledFrequency);
-        if ($scheduledFrequency==='' || ($kpiFrequency!=='' && $scheduledFrequency!==$kpiFrequency)) continue;
-        $week=$i+1;
-        if ($week<$kpiStartWeek) continue;
-        $key=$eq['id'].'-'.$week;
-        if (isset($completed[$key])) continue;
-        $dueDate=(string)($eq['due_dates'][$i]??'');
-        if ($dueDate==='' || $dueDate>=date('Y-m-d')) continue;
-        $kpiOverdueItems[]=['name'=>$eq['name'],'code'=>$eq['code'],'week'=>$week,'due_date'=>$dueDate,'frequency'=>$scheduledFrequency];
+if ($view === 'kpi') {
+    $kpiMetrics = ['callback'=>['Callback rate','#ae5b08'], 'overdue'=>['Overdue rate','#b3242d'], 'completion'=>['Completion rate','#16814d']];
+    $kpiFrequencies = ['W'=>'Weekly', 'M'=>'Monthly', 'Q'=>'Quarterly', 'H'=>'Semi-annual', 'A'=>'Annual'];
+    $kpiPeriods = ['weekly'=>'Weekly', 'monthly'=>'Monthly', 'quarterly'=>'Quarterly', 'yearly'=>'Yearly'];
+    $kpiFrequency = (string)($_GET['kpi_frequency'] ?? '');
+    if (!isset($kpiFrequencies[$kpiFrequency])) $kpiFrequency = '';
+    $kpiStartWeek = max(1, min($weekCount, (int)($_GET['kpi_start_ww'] ?? 1)));
+    $kpiEndWeek = max($kpiStartWeek, min($weekCount, (int)($_GET['kpi_end_ww'] ?? $weekCount)));
+    $kpiTrendPeriod = (string)($_GET['kpi_trend_period'] ?? 'monthly');
+    if (!isset($kpiPeriods[$kpiTrendPeriod])) $kpiTrendPeriod = 'monthly';
+    $kpiMetric = (string)($_GET['kpi_metric'] ?? 'all');
+    if (!isset($kpiMetrics[$kpiMetric])) $kpiMetric = 'all';
+    $kpiShown = $kpiMetric === 'all' ? $kpiMetrics : [$kpiMetric=>$kpiMetrics[$kpiMetric]];
+    $kpiGoals = [];
+    foreach ($kpiMetrics as $metric => $definition) {
+        $rawGoal = $_GET['kpi_goal_'.$metric] ?? '';
+        $goal = is_string($rawGoal) && $rawGoal !== ''
+            ? filter_var($rawGoal, FILTER_VALIDATE_FLOAT) : false;
+        $kpiGoals[$metric] = $goal !== false && $goal >= 0 && $goal <= 100 ? (float)$goal : null;
     }
-}
-foreach (($data['logs']??[]) as $log) {
-    if ((int)($log['year']??APP_YEAR)!==$calendarYear) continue;
-    $logFrequency=frequencyCode((string)($log['frequency']??''));
-    if ($kpiFrequency!=='' && $logFrequency!==$kpiFrequency) continue;
-    if ((int)($log['week']??0)<$kpiStartWeek) continue;
-    $logEquipment=$equipmentById[(int)($log['equipment_id']??0)]??null;
-    foreach ((is_array($log['callback_history']??null)?$log['callback_history']:[]) as $callback) {
-        $kpiCallbackItems[]=[
-            'name'=>(string)($logEquipment['name']??''), 'code'=>(string)($log['equipment_code']??($logEquipment['code']??'')),
-            'week'=>(int)($log['week']??0), 'frequency'=>$logFrequency,
-            'callback_no'=>(int)($callback['callback_no']??0), 'updated_at'=>(string)($callback['updated_at']??''),
-            'updated_by'=>(string)($callback['updated_by']??''), 'remarks'=>(string)($callback['action_remarks']??'')
-        ];
+    $kpiToday = date('Y-m-d');
+
+    $kpiLogs = $kpiActiveCallbacks = [];
+    foreach ($data['logs'] as $log) {
+        if ((int)($log['year'] ?? APP_YEAR) !== $calendarYear) continue;
+        $kpiLogs[(int)$log['equipment_id'].'-'.(int)$log['week']] = $log;
     }
-}
-usort($kpiOverdueItems,fn($a,$b)=>strcmp($a['due_date'],$b['due_date']));
-usort($kpiCallbackItems,fn($a,$b)=>strcmp($b['updated_at'],$a['updated_at']));
-$kpiOverdueTrend=array_fill(1,12,0); $kpiCallbackTrend=array_fill(1,12,0);
-foreach ($kpiOverdueItems as $item) if ((int)date('Y',strtotime($item['due_date']))===$calendarYear) $kpiOverdueTrend[(int)date('n',strtotime($item['due_date']))]++;
-foreach ($kpiCallbackItems as $item) if ($item['updated_at']!=='' && (int)date('Y',strtotime($item['updated_at']))===$calendarYear) $kpiCallbackTrend[(int)date('n',strtotime($item['updated_at']))]++;
-$kpiStartDate=(new DateTimeImmutable())->setISODate($calendarYear,$kpiStartWeek);
-$kpiStartMonth=(int)$kpiStartDate->format('n');
-$kpiTrendLabels=[]; $kpiOverdueSeries=[]; $kpiCallbackSeries=[];
-if ($kpiTrendPeriod==='quarterly') {
-    $startQuarter=(int)ceil($kpiStartMonth/3);
-    for ($quarter=$startQuarter;$quarter<=4;$quarter++) {
-        $kpiTrendLabels[]='Q'.$quarter; $overdueValue=0; $callbackValue=0;
-        for ($month=(($quarter-1)*3)+1;$month<=$quarter*3;$month++) { $overdueValue+=$kpiOverdueTrend[$month]; $callbackValue+=$kpiCallbackTrend[$month]; }
-        $kpiOverdueSeries[]=$overdueValue; $kpiCallbackSeries[]=$callbackValue;
+    foreach ($data['qa_reviews'] ?? [] as $key => $review) {
+        if (($review['type'] ?? '') === 'callback' && in_array($review['status'] ?? '', ['pending', 'returned'], true)) {
+            $kpiActiveCallbacks[$key] = $review;
+        }
     }
-} else {
-    for ($month=$kpiStartMonth;$month<=12;$month++) { $kpiTrendLabels[]=date('M',mktime(0,0,0,$month,1)); $kpiOverdueSeries[]=$kpiOverdueTrend[$month]; $kpiCallbackSeries[]=$kpiCallbackTrend[$month]; }
+
+    $kpiEmpty = ['eligible'=>0, 'completion'=>0, 'overdue'=>0, 'callback'=>0];
+    $kpiTotals = $kpiEmpty;
+    $kpiBuckets = $kpiOverdueItems = $kpiCallbackItems = $kpiCompletionItems = [];
+    foreach ($calendarMachines as $eq) {
+        for ($week = $kpiStartWeek; $week <= $kpiEndWeek; $week++) {
+            [$frequency, $dueDate] = pmScheduleOccurrence($eq, $calendarYear, $week);
+            if ($frequency === '' || $dueDate === '' || ($kpiFrequency !== '' && $frequency !== $kpiFrequency)) continue;
+            $key = (int)$eq['id'].'-'.$week;
+            $log = $kpiLogs[$key] ?? null;
+            if ($dueDate > $kpiToday && !$log) continue;
+            $month = $dueDate < $calendarYear.'-01-01' ? 1 : ($dueDate > $calendarYear.'-12-31' ? 12 : (int)substr($dueDate, 5, 2));
+            $bucket = match ($kpiTrendPeriod) {
+                'weekly' => $week,
+                'quarterly' => intdiv($month-1, 3)+1,
+                'yearly' => $calendarYear,
+                default => $month,
+            };
+            $kpiBuckets[$bucket] ??= $kpiEmpty;
+            $kpiBuckets[$bucket]['eligible']++;
+            $kpiTotals['eligible']++;
+            $row = ['id'=>(int)$eq['id'], 'name'=>$eq['name'], 'code'=>$eq['code'], 'week'=>$week, 'due_date'=>$dueDate, 'frequency'=>$frequency];
+            if (!$log) {
+                if ($dueDate < $kpiToday) {
+                    $kpiBuckets[$bucket]['overdue']++;
+                    $kpiTotals['overdue']++;
+                    $kpiOverdueItems[] = $row;
+                }
+                continue;
+            }
+            $kpiBuckets[$bucket]['completion']++;
+            $kpiTotals['completion']++;
+            $kpiCompletionItems[] = $row + ['completed_on'=>(string)($log['completed_on'] ?? ''), 'technician'=>(string)($log['technician'] ?? ''), 'remarks'=>(string)($log['remarks'] ?? '')];
+            $callbackHistory = $log['callback_history'] ?? [];
+            $activeCallback = $kpiActiveCallbacks[callbackReviewKey($log)] ?? null;
+            if (!$callbackHistory && !$activeCallback) continue;
+            $kpiBuckets[$bucket]['callback']++;
+            $kpiTotals['callback']++;
+            foreach ($callbackHistory as $callback) {
+                $kpiCallbackItems[] = $row + [
+                    'callback_no'=>'#'.(int)($callback['callback_no'] ?? 0), 'updated_at'=>(string)($callback['updated_at'] ?? ''),
+                    'updated_by'=>(string)($callback['updated_by'] ?? ''), 'remarks'=>(string)($callback['action_remarks'] ?? ''),
+                ];
+            }
+            if ($activeCallback) {
+                $submission = $activeCallback['log'] ?? [];
+                $label = ($activeCallback['status'] ?? '') === 'pending' && !empty($activeCallback['maintenance_completed'])
+                    ? 'Pending QA' : 'Action required';
+                $kpiCallbackItems[] = $row + [
+                    'callback_no'=>$label, 'updated_at'=>(string)($submission['created_at'] ?? ''),
+                    'updated_by'=>(string)($submission['technician'] ?? ''), 'remarks'=>(string)($submission['remarks'] ?? ''),
+                ];
+            }
+        }
+    }
+    ksort($kpiBuckets);
+    usort($kpiOverdueItems, fn($a,$b) => strcmp($a['due_date'], $b['due_date']));
+    usort($kpiCallbackItems, fn($a,$b) => strcmp($b['updated_at'], $a['updated_at']));
+    usort($kpiCompletionItems, fn($a,$b) => strcmp($b['completed_on'], $a['completed_on']));
+    $kpiDenominator = fn(array $counts, string $metric): int => $counts[$metric === 'callback' ? 'completion' : 'eligible'];
+    $kpiRate = static function (array $counts, string $metric) use ($kpiDenominator): ?float {
+        $denominator = $kpiDenominator($counts, $metric);
+        return $denominator ? 100*$counts[$metric]/$denominator : null;
+    };
+    $kpiFormatRate = fn(?float $rate): string => $rate === null ? '—' : number_format($rate, 1).'%';
+    $kpiBucketLabel = fn(int $bucket): string => match ($kpiTrendPeriod) {
+        'weekly' => sprintf('WW%02d', $bucket), 'quarterly' => 'Q'.$bucket,
+        'yearly' => (string)$bucket, default => date('M', mktime(0,0,0,$bucket,1)),
+    };
 }
-$kpiTrendMax=max(1,max($kpiOverdueSeries),max($kpiCallbackSeries));
-$kpiChartX=function(int $index,int $count):float { return $count<=1?505:55+($index*(900/($count-1))); };
-$kpiChartPoints=function(array $values,int $maximum) use ($kpiChartX):string { $points=[]; $count=count($values); foreach (array_values($values) as $index=>$value) { $x=$kpiChartX($index,$count); $y=235-(($value/$maximum)*185); $points[]=round($x,1).','.round($y,1); } return implode(' ',$points); };
 $dueItems=[];
 $dashboardCallbackItems=[];
 // Callback submissions belong to an already completed PM log, so list them separately
@@ -4368,25 +4414,107 @@ table{border-collapse:separate;border-spacing:0;min-width:2400px;width:100%;font
 </section>
 <?php elseif($view==='kpi'):?>
 <section class="panel">
- <div class="toolbar"><div><h2 style="margin:0 0 4px">PM KPI</h2><span>PM performance summary · Goal: ZERO overdue and ZERO callback</span></div><form method="get" class="toolbar" style="margin-left:auto;margin-bottom:0"><input type="hidden" name="view" value="kpi"><input type="hidden" name="year" value="<?=$calendarYear?>"><label><b>Frequency</b> <select name="kpi_frequency"><option value="" <?=$kpiFrequency===''?'selected':''?>>All Frequencies</option><?php foreach(['W'=>'Weekly','M'=>'Monthly','Q'=>'Quarterly','H'=>'Semi-annual','A'=>'Annual'] as $code=>$label):?><option value="<?=$code?>" <?=$kpiFrequency===$code?'selected':''?>><?=$code?> – <?=$label?></option><?php endforeach;?></select></label><label><b>Start WW</b> <select name="kpi_start_ww"><?php for($kpiWeekOption=1;$kpiWeekOption<=52;$kpiWeekOption++):$kpiWeekStart=(new DateTimeImmutable())->setISODate($calendarYear,$kpiWeekOption);?><option value="<?=$kpiWeekOption?>" <?=$kpiStartWeek===$kpiWeekOption?'selected':''?>>WW<?=str_pad((string)$kpiWeekOption,2,'0',STR_PAD_LEFT)?> · <?=e($kpiWeekStart->format('M d'))?></option><?php endfor;?></select></label><label><b>Trend Monitoring</b> <select name="kpi_trend_period"><option value="monthly" <?=$kpiTrendPeriod==='monthly'?'selected':''?>>Monthly</option><option value="quarterly" <?=$kpiTrendPeriod==='quarterly'?'selected':''?>>Quarterly</option></select></label><button>Apply Filter</button><a class="btn secondary" href="?view=kpi&year=<?=$calendarYear?>">Reset</a></form></div>
+ <h2>PM KPI</h2>
+ <form method="get" class="toolbar" aria-label="PM KPI filters">
+  <input type="hidden" name="view" value="kpi">
+  <label class="field">Metric<select name="kpi_metric"><option value="all">All rates</option>
+   <?php foreach ($kpiMetrics as $key => [$name]): ?><option value="<?=e($key)?>" <?=$key===$kpiMetric?'selected':''?>><?=e($name)?></option><?php endforeach; ?>
+  </select></label>
+  <label class="field">Frequency<select name="kpi_frequency"><option value="">All frequencies</option>
+   <?php foreach ($kpiFrequencies as $key => $name): ?><option value="<?=e($key)?>" <?=$key===$kpiFrequency?'selected':''?>><?=e($name)?></option><?php endforeach; ?>
+  </select></label>
+  <label class="field">Year<select name="year">
+   <?php foreach (PM_CALENDAR_YEARS as $year): ?><option value="<?=$year?>" <?=$year===$calendarYear?'selected':''?>><?=$year?></option><?php endforeach; ?>
+  </select></label>
+  <?php foreach (['kpi_start_ww'=>['Start workweek',$kpiStartWeek], 'kpi_end_ww'=>['End workweek',$kpiEndWeek]] as $key => [$label,$selected]): ?>
+  <label class="field"><?=e($label)?><select name="<?=e($key)?>">
+   <?php for ($week=1;$week<=53;$week++): ?><option value="<?=$week?>" <?=$week===$selected?'selected':''?>>WW<?=sprintf('%02d',$week)?></option><?php endfor; ?>
+  </select></label>
+  <?php endforeach; ?>
+  <label class="field">Group by<select name="kpi_trend_period">
+   <?php foreach ($kpiPeriods as $key => $label): ?><option value="<?=e($key)?>" <?=$key===$kpiTrendPeriod?'selected':''?>><?=e($label)?></option><?php endforeach; ?>
+  </select></label>
+  <?php foreach ($kpiMetrics as $metric => [$label]): ?>
+  <label class="field"><?=e(ucfirst($metric))?> goal (%)
+   <input type="number" name="kpi_goal_<?=e($metric)?>" min="0" max="100" step="any" value="<?=e((string)$kpiGoals[$metric])?>" placeholder="Optional" style="width:110px">
+  </label>
+  <?php endforeach; ?>
+  <button type="submit" style="align-self:end">Apply Filters</button>
+  <a class="btn secondary" style="align-self:end" href="?view=kpi&amp;year=<?=$calendarYear?>">Reset</a>
+ </form>
 </section>
 <section class="cards" style="margin-top:16px">
- <div class="card"><span>Total Overdue PM</span><b style="color:var(--red)"><?=count($kpiOverdueItems)?></b><small>Goal: 0</small></div>
- <div class="card"><span>Total Callbacks</span><b style="color:#e9820b"><?=count($kpiCallbackItems)?></b><small>Goal: 0</small></div>
+ <?php foreach ($kpiShown as $metric => [$label,$color]): ?>
+ <div class="card"><span><?=e($label)?></span><b style="color:<?=e($color)?>"><?=e($kpiFormatRate($kpiRate($kpiTotals,$metric)))?></b>
+ <small><?=$kpiTotals[$metric]?> of <?=$kpiDenominator($kpiTotals,$metric)?> <?=$metric==='callback'?'completed PMs':'eligible PMs'?></small></div>
+ <?php endforeach; ?>
 </section>
 <section class="panel" style="margin-top:16px">
- <h3 style="margin:0 0 4px"><?=e(ucfirst($kpiTrendPeriod))?> Trend — <?=e((string)$calendarYear)?></h3><p style="margin-top:0">Monitoring coverage starts from WW<?=str_pad((string)$kpiStartWeek,2,'0',STR_PAD_LEFT)?> (<?=e($kpiStartDate->format('M d, Y'))?>).</p>
- <div style="overflow-x:auto"><svg viewBox="0 0 1020 285" role="img" aria-label="<?=e(ucfirst($kpiTrendPeriod))?> overdue and callback trend with zero goal" style="display:block;width:100%;min-width:760px;height:auto;background:#fff;border:1px solid #dfd2d3;border-radius:8px">
-  <?php for($grid=0;$grid<=4;$grid++):$gridY=50+($grid*46.25);$gridValue=(int)round($kpiTrendMax*(1-$grid/4));?><line x1="55" y1="<?=$gridY?>" x2="955" y2="<?=$gridY?>" stroke="#eadfe0"/><text x="43" y="<?=$gridY+4?>" text-anchor="end" font-size="11" fill="#705b5d"><?=$gridValue?></text><?php endfor;?>
-  <line x1="55" y1="235" x2="955" y2="235" stroke="#16814d" stroke-width="3" stroke-dasharray="7 5"/>
-  <polyline points="<?=e($kpiChartPoints($kpiOverdueSeries,$kpiTrendMax))?>" fill="none" stroke="#b3242d" stroke-width="4"/>
-  <polyline points="<?=e($kpiChartPoints($kpiCallbackSeries,$kpiTrendMax))?>" fill="none" stroke="#e9820b" stroke-width="4"/>
-  <?php foreach($kpiTrendLabels as $trendIndex=>$trendLabel):$x=$kpiChartX($trendIndex,count($kpiTrendLabels));?><circle cx="<?=$x?>" cy="<?=235-(($kpiOverdueSeries[$trendIndex]/$kpiTrendMax)*185)?>" r="4" fill="#b3242d"><title><?=e($trendLabel)?> overdue: <?=$kpiOverdueSeries[$trendIndex]?></title></circle><circle cx="<?=$x?>" cy="<?=235-(($kpiCallbackSeries[$trendIndex]/$kpiTrendMax)*185)?>" r="4" fill="#e9820b"><title><?=e($trendLabel)?> callbacks: <?=$kpiCallbackSeries[$trendIndex]?></title></circle><text x="<?=$x?>" y="258" text-anchor="middle" font-size="11" fill="#4f3e40"><?=e($trendLabel)?></text><?php endforeach;?>
-  <text x="55" y="25" font-size="12" font-weight="700" fill="#b3242d">● Overdue</text><text x="145" y="25" font-size="12" font-weight="700" fill="#e9820b">● Callback</text><text x="245" y="25" font-size="12" font-weight="700" fill="#16814d">– – Goal: Zero</text>
- </svg></div>
+ <h3><?=e($kpiPeriods[$kpiTrendPeriod])?> PM Rates · <?=$calendarYear?></h3>
+ <p>WW<?=sprintf('%02d',$kpiStartWeek)?>–WW<?=sprintf('%02d',$kpiEndWeek)?>. Rates use the scheduled due period. Eligible PMs are due by today or already completed.</p>
+ <?php if (!$kpiBuckets): ?><p>No eligible PMs match these filters.</p><?php else:
+   $chartWidth = max(780, count($kpiBuckets)*42+80);
+   $chartX = fn(int $i): float => 55+($i+0.5)*(($chartWidth-75)/count($kpiBuckets));
+ ?>
+ <div class="toolbar" aria-label="Chart legend">
+  <?php foreach ($kpiShown as $metric => [$label,$color]): ?>
+   <strong style="color:<?=e($color)?>">● <?=e($label)?></strong>
+   <?php if ($kpiGoals[$metric] !== null): ?><span style="color:<?=e($color)?>">Dashed goal <?=e((string)$kpiGoals[$metric])?>%</span><?php endif; ?>
+  <?php endforeach; ?>
+ </div>
+ <div class="table-wrap">
+  <svg viewBox="0 0 <?=$chartWidth?> 275" role="img" aria-label="Filtered PM percentage trend" style="display:block;width:100%;min-width:<?=$chartWidth?>px">
+   <?php foreach ([0,25,50,75,100] as $percent): $y=220-1.95*$percent; ?>
+   <line x1="55" y1="<?=$y?>" x2="<?=$chartWidth-20?>" y2="<?=$y?>" stroke="#e5d9da"/>
+   <text x="45" y="<?=$y+4?>" text-anchor="end" font-size="12" fill="#5f5151"><?=$percent?>%</text>
+   <?php endforeach; ?>
+   <?php foreach ($kpiShown as $metric => [$label,$color]): if ($kpiGoals[$metric] === null) continue; $y=220-1.95*$kpiGoals[$metric]; ?>
+   <line x1="55" y1="<?=$y?>" x2="<?=$chartWidth-20?>" y2="<?=$y?>" stroke="<?=e($color)?>" stroke-width="1.7" stroke-dasharray="7 5"><title><?=e($label.' goal '.$kpiGoals[$metric].'%')?></title></line>
+   <?php endforeach; ?>
+   <?php foreach ($kpiShown as $metric => [$label,$color]): $previous=null; $index=0; ?>
+   <?php foreach ($kpiBuckets as $bucket => $counts): $x=$chartX($index++); $rate=$kpiRate($counts,$metric);
+      if ($rate===null) { $previous=null; continue; }
+      $y=220-1.95*$rate; ?>
+    <?php if ($previous): ?><line x1="<?=$previous[0]?>" y1="<?=$previous[1]?>" x2="<?=$x?>" y2="<?=$y?>" stroke="<?=e($color)?>" stroke-width="2"/><?php endif; ?>
+    <circle cx="<?=$x?>" cy="<?=$y?>" r="5" fill="<?=e($color)?>"><title><?=e($kpiBucketLabel($bucket).' · '.$label.' '.$kpiFormatRate($rate).' ('.$counts[$metric].'/'.$kpiDenominator($counts,$metric).')')?></title></circle>
+    <?php $previous=[$x,$y]; ?>
+   <?php endforeach; endforeach; ?>
+   <?php $index=0; foreach (array_keys($kpiBuckets) as $bucket): ?>
+    <text x="<?=$chartX($index++)?>" y="245" text-anchor="middle" font-size="12" fill="#5f5151"><?=e($kpiBucketLabel($bucket))?></text>
+   <?php endforeach; ?>
+  </svg>
+ </div>
+ <?php endif; ?>
+ <p><small>Callback rate counts completed PMs with at least one callback, divided by completed PMs. Overdue and completion rates divide by eligible PMs. A dash indicates a zero denominator.</small></p>
 </section>
+<section class="panel" style="margin-top:16px">
+ <h3>Rate Details by Period</h3>
+ <div class="table-wrap"><table class="due-table" style="min-width:560px">
+  <thead><tr><th>Period</th><?php foreach ($kpiShown as [$label]): ?><th><?=e($label)?></th><?php endforeach; ?></tr></thead>
+  <tbody><?php foreach ($kpiBuckets as $bucket => $counts): ?><tr><td><?=e($kpiBucketLabel($bucket))?></td>
+   <?php foreach ($kpiShown as $metric => $unused): ?><td><?=e($kpiFormatRate($kpiRate($counts,$metric)))?> (<?=$counts[$metric]?> / <?=$kpiDenominator($counts,$metric)?>)</td><?php endforeach; ?></tr>
+  <?php endforeach; ?>
+  <?php if (!$kpiBuckets): ?><tr><td colspan="<?=count($kpiShown)+1?>">No periods match these filters.</td></tr><?php endif; ?></tbody>
+ </table></div>
+</section>
+<?php if (isset($kpiShown['overdue'])): ?>
 <section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Overdue PM Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:850px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Due Date</th><th>Frequency</th></tr></thead><tbody><?php if(!$kpiOverdueItems):?><tr><td colspan="6">No overdue PM found for this frequency.</td></tr><?php endif;?><?php foreach($kpiOverdueItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><?=e(date('d/m/Y',strtotime($item['due_date'])))?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td></tr><?php endforeach;?></tbody></table></div></section>
-<section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Callback Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:1150px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Frequency</th><th>Callback</th><th>Date &amp; Time (IST)</th><th>Updated By</th><th>Action / Remarks</th></tr></thead><tbody><?php if(!$kpiCallbackItems):?><tr><td colspan="9">No callback found for this frequency.</td></tr><?php endif;?><?php foreach($kpiCallbackItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td><td>#<?=e((string)$item['callback_no'])?></td><td><?=e($item['updated_at']!==''?date('d/m/Y H:i:s',strtotime($item['updated_at'])):'—')?></td><td><?=e($item['updated_by']?:'—')?></td><td style="text-align:left;white-space:normal;min-width:280px"><?=e($item['remarks']?:'—')?></td></tr><?php endforeach;?></tbody></table></div></section>
+<?php endif; ?>
+<?php if (isset($kpiShown['callback'])): ?>
+<section class="panel" style="margin-top:16px"><h3 style="margin-top:0">Callback Details</h3><div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:1150px"><thead><tr><th>No.</th><th>Machine</th><th>Equipment ID</th><th>Work Week</th><th>Frequency</th><th>Callback / Status</th><th>Date &amp; Time (IST)</th><th>Updated By</th><th>Action / Remarks</th></tr></thead><tbody><?php if(!$kpiCallbackItems):?><tr><td colspan="9">No callback found for this frequency.</td></tr><?php endif;?><?php foreach($kpiCallbackItems as $i=>$item):?><tr><td><?=$i+1?></td><td style="text-align:left;white-space:normal"><?=e($item['name'])?></td><td><?=e($item['code'])?></td><td>WW<?=str_pad((string)$item['week'],2,'0',STR_PAD_LEFT)?></td><td><span class="badge f-<?=e($item['frequency'])?>"><?=e($item['frequency'].' – '.frequencyName($item['frequency']))?></span></td><td><?=e($item['callback_no'])?></td><td><?=e($item['updated_at']!==''?date('d/m/Y H:i:s',strtotime($item['updated_at'])):'—')?></td><td><?=e($item['updated_by']?:'—')?></td><td style="text-align:left;white-space:normal;min-width:280px"><?=e($item['remarks']?:'—')?></td></tr><?php endforeach;?></tbody></table></div></section>
+<?php endif; ?>
+<?php if (isset($kpiShown['completion'])): ?>
+<section class="panel" style="margin-top:16px">
+ <h3>Completed PM Details</h3>
+ <div class="table-wrap" style="max-height:420px"><table class="due-table" style="min-width:900px">
+ <thead><tr><th>Machine</th><th>Machine ID</th><th>Workweek</th><th>PM frequency</th><th>Due date</th><th>PM work date</th><th>Completed by</th><th>Remarks</th><th>Record</th></tr></thead>
+ <tbody><?php foreach ($kpiCompletionItems as $row): ?>
+ <tr><td><?=e($row['name'])?></td><td><?=e($row['code'])?></td><td>WW<?=sprintf('%02d',$row['week'])?></td><td><?=e(frequencyName($row['frequency']))?></td><td><?=e($row['due_date'])?></td><td><?=e($row['completed_on'])?></td><td><?=e($row['technician'])?></td><td style="white-space:normal"><?=e($row['remarks'])?></td><td><a href="?view=records&amp;year=<?=$calendarYear?>&amp;equipment_id=<?=$row['id']?>&amp;record_ww=<?=$row['week']?>">View record</a></td></tr>
+ <?php endforeach; ?>
+ <?php if (!$kpiCompletionItems): ?><tr><td colspan="9">No completed PMs match these filters.</td></tr><?php endif; ?></tbody>
+ </table></div>
+</section>
+<?php endif; ?>
 <?php elseif($view==='profile'):?>
 <section class="panel"><h2>My Profile</h2><div style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap"><?php if(!empty($currentUser['photo'])):?><img class="approval-photo" style="width:120px;height:120px" src="<?=e($currentUser['photo'])?>" alt="Profile photo"><?php endif;?><form method="post" enctype="multipart/form-data" class="grid" style="max-width:720px;flex:1"><input type="hidden" name="action" value="update_profile"><label class="field">Name<input value="<?=e($currentUser['name'])?>" readonly></label><label class="field">Employee No.<input value="<?=e($currentUser['employee_no'])?>" readonly></label><label class="field">Designation<input value="<?=e($currentUser['designation'])?>" readonly></label><label class="field">Email Address<input type="email" name="email" value="<?=e((string)($currentUser['email']??''))?>" required></label><label class="field full"><span><input type="checkbox" name="email_notifications" value="1" <?=!empty($currentUser['email_notifications'])?'checked':''?>> Receive PM due email notifications</span></label><label class="field full">Upload New Profile Photo<input type="file" name="profile_photo" accept="image/jpeg,image/png,image/webp"><small>Leave blank to keep the current photo. Maximum 2 MB.</small></label><span></span><button>Update Profile</button></form></div></section>
 <section class="panel" style="margin-top:16px"><h2>Change My Password</h2><form method="post" class="grid" style="max-width:720px"><input type="hidden" name="action" value="change_own_password"><label class="field full">Current Password<input type="password" name="current_password" required></label><label class="field">New Password<input type="password" name="new_password" minlength="8" required></label><label class="field">Confirm New Password<input type="password" name="confirm_password" minlength="8" required></label><span></span><button>Change Password</button></form></section>
