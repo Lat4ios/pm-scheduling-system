@@ -39,7 +39,7 @@ RUN printf '%s\n' 'RewriteEngine On' 'RewriteRule .* - [E=HTTP_AUTHORIZATION:%{H
 RUN mkdir -p /var/data
 COPY database.php /var/www/html/database.php
 COPY database-bootstrap.php /var/www/html/database-bootstrap.php
-COPY pm_schedule_data.json /var/www/html/pm_schedule_data.json
+COPY import-json-to-postgres.php /var/www/html/import-json-to-postgres.php
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \

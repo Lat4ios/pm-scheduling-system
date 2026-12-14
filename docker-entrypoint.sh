@@ -23,8 +23,8 @@ fi
 # Preserve the password hashes already present in the supplied dataset.
 # No password reset or mutation is performed during deployment.
 
-# Import the bundled GitHub seed dataset once. If PostgreSQL already has
-# state, the importer deliberately skips it and never overwrites newer records.
+# Create the PostgreSQL state table only. Never import repository seed data
+# automatically during deployment; production data is imported manually.
 php /var/www/html/database-bootstrap.php
 
 # Configure the container clock for Ahmedabad, India (Asia/Kolkata).

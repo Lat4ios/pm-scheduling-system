@@ -12,7 +12,7 @@ function pm_db(): PDO {
     if ($url === '') throw new RuntimeException('DATABASE_URL is not configured.');
     $parts = parse_url($url);
     if (!is_array($parts) || empty($parts['host']) || empty($parts['path'])) {
-        throw new RuntimeException('DATABASE_URL is malformed. Use the Internal Database URL from Render.');
+        throw new RuntimeException('DATABASE_URL is malformed. Use a standard PostgreSQL connection URL from your database provider.');
     }
     $database = ltrim(rawurldecode($parts['path']), '/');
     $user = rawurldecode((string)($parts['user'] ?? ''));
